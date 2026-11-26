@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Painel — DROP</title>
+  <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;500&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/base.css">
+  <link rel="stylesheet" href="/static/css/componentes.css">
+  <link rel="stylesheet" href="/painel/painel.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
+  <script type="module" src="/painel/painel.js"></script>
+</head>
+<body data-protegida class="painel">
+  <a class="pular" href="#conteudo">Pular para o conteúdo</a>
+
+  <div class="app" id="app">
+    <header class="lateral">
+      <div class="lateral-topo">
+        <a class="marca" href="#visao" aria-label="DROP — Painel, visão geral">
+          <span class="marca-logo">DROP</span><span class="marca-sub">Painel</span>
+        </a>
+        <button class="menu-btn" type="button" id="menu-btn" aria-controls="nav-painel" aria-expanded="false">
+          <span class="so-leitor">Abrir menu de seções</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3.5 7h17M3.5 12h17M3.5 17h17"/></svg>
+        </button>
+      </div>
+      <nav class="nav" id="nav-painel" aria-label="Seções do painel">
+        <ul>
+          <li><a href="#visao" data-rota="visao">Visão geral</a></li>
+          <li><a href="#vendas" data-rota="vendas">Vendas</a></li>
+          <li><a href="#estoque" data-rota="estoque">Estoque <span class="badge" id="badge-estoque" hidden></span></a></li>
+          <li><a href="#produtos" data-rota="produtos">Produtos</a></li>
+          <li><a href="#clientes" data-rota="clientes">Clientes</a></li>
+          <li><a href="#relatorios" data-rota="relatorios">Relatórios</a></li>
+        </ul>
+        <div class="nav-pe">
+          <a href="/" class="nav-link-sec">Ver loja <span aria-hidden="true">↗</span></a>
+          <div class="quem" id="quem"></div>
+          <button type="button" class="nav-link-sec" id="sair">Sair</button>
+        </div>
+      </nav>
+    </header>
+
+    <main id="conteudo" tabindex="-1" class="principal" aria-busy="true"></main>
+  </div>
+</body>
+</html>

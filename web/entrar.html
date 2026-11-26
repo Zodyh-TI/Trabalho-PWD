@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Entrar — DROP</title>
+  <meta name="description" content="Entre na sua conta DROP.">
+  <meta name="theme-color" content="#F5F2EA">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="DROP">
+  <meta property="og:title" content="Entrar — DROP">
+  <meta property="og:description" content="Entre na sua conta DROP.">
+  <meta property="og:image" content="/static/img/marca/hero-snowboard-poster.webp">
+  <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;500&family=Manrope:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/base.css">
+  <link rel="stylesheet" href="/static/css/componentes.css">
+  <link rel="stylesheet" href="/static/css/paginas.css">
+  <script>try{var h=document.documentElement,m=localStorage.getItem("drop_reduzir_movimento");if(m==="1"||(m===null&&matchMedia("(prefers-reduced-motion: reduce)").matches))h.classList.add("sem-movimento");if(localStorage.getItem("drop_alto_contraste")==="1")h.classList.add("alto-contraste")}catch(e){}</script>
+</head>
+<body>
+  <a class="pular" href="#conteudo">Pular para o conteúdo</a>
+  <div data-header></div>
+  <main id="conteudo" tabindex="-1">
+    <div class="acesso">
+      <div class="acesso-foto"><img src="/static/img/marca/acesso.webp" srcset="/static/img/marca/acesso-600.webp 600w, /static/img/marca/acesso.webp 1200w" sizes="50vw" alt="Atleta de costas no alto de uma montanha nevada" width="900" height="1200"><blockquote>“O cume é só a metade do caminho.”</blockquote></div>
+      <div class="acesso-form">
+        <form id="form" novalidate>
+          <span class="eyebrow">Sua conta</span><h1>Entrar</h1><p class="sub">Acompanhe pedidos, endereços e favoritos.</p>
+          <div id="mensagem" role="alert"></div>
+          <div class="campo"><label for="email">E-mail</label><input id="email" name="email" type="email" autocomplete="email" required><span class="ajuda" id="email-ajuda"></span></div>
+          <div class="campo"><label for="senha">Senha</label><input id="senha" name="senha" type="password" autocomplete="current-password" required><span class="ajuda" id="senha-ajuda"></span></div>
+          <button class="btn btn-bloco" type="submit" id="enviar">Entrar</button>
+          <p class="troca">Ainda não tem conta? <a id="link-cadastro" href="/cadastro.html">Criar conta</a></p>
+          <p class="demo-contas">Conta de teste: <b>teste@drop.com</b> / <b>Teste@2025</b></p>
+        </form>
+      </div>
+    </div>
+  </main>
+  <div data-rodape></div>
+  <script type="module" src="/static/js/paginas/entrar.js"></script>
+</body>
+</html>

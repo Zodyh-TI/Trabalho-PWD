@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Finalizar compra — DROP</title>
+  <meta name="description" content="Identificação, endereço, pagamento e revisão.">
+  <meta name="theme-color" content="#F5F2EA">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="DROP">
+  <meta property="og:title" content="Finalizar compra — DROP">
+  <meta property="og:description" content="Identificação, endereço, pagamento e revisão.">
+  <meta property="og:image" content="/static/img/marca/hero-snowboard-poster.webp">
+  <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;500&family=Manrope:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/base.css">
+  <link rel="stylesheet" href="/static/css/componentes.css">
+  <link rel="stylesheet" href="/static/css/paginas.css">
+  <script>try{var h=document.documentElement,m=localStorage.getItem("drop_reduzir_movimento");if(m==="1"||(m===null&&matchMedia("(prefers-reduced-motion: reduce)").matches))h.classList.add("sem-movimento");if(localStorage.getItem("drop_alto_contraste")==="1")h.classList.add("alto-contraste")}catch(e){}</script>
+</head>
+<body data-protegida>
+  <a class="pular" href="#conteudo">Pular para o conteúdo</a>
+  <div data-header></div>
+  <main id="conteudo" tabindex="-1">
+    <div class="conteiner">
+      <div class="titulo-pagina"><span class="eyebrow">Checkout seguro</span><h1>Finalizar compra</h1></div>
+      <ol class="etapas" id="etapas" aria-label="Etapas do checkout">
+        <li>Identificação</li><li>Endereço</li><li>Pagamento</li><li>Revisão</li>
+      </ol>
+      <div class="duas-colunas" style="padding-top:0">
+        <div id="etapa" class="etapa" aria-live="polite"></div>
+        <aside class="resumo" id="resumo" aria-label="Resumo do pedido"></aside>
+      </div>
+    </div>
+  </main>
+  <div data-rodape></div>
+  <script type="module" src="/static/js/paginas/checkout.js"></script>
+</body>
+</html>

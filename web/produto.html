@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Produto — DROP</title>
+  <meta name="description" content="Configure a variante, veja o estoque e adicione à sacola.">
+  <meta name="theme-color" content="#F5F2EA">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="DROP">
+  <meta property="og:title" content="Produto — DROP">
+  <meta property="og:description" content="Configure a variante, veja o estoque e adicione à sacola.">
+  <meta property="og:image" content="/static/img/marca/hero-snowboard-poster.webp">
+  <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;500&family=Manrope:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/base.css">
+  <link rel="stylesheet" href="/static/css/componentes.css">
+  <link rel="stylesheet" href="/static/css/paginas.css">
+  <script>try{var h=document.documentElement,m=localStorage.getItem("drop_reduzir_movimento");if(m==="1"||(m===null&&matchMedia("(prefers-reduced-motion: reduce)").matches))h.classList.add("sem-movimento");if(localStorage.getItem("drop_alto_contraste")==="1")h.classList.add("alto-contraste")}catch(e){}</script>
+</head>
+<body>
+  <a class="pular" href="#conteudo">Pular para o conteúdo</a>
+  <div data-header></div>
+  <main id="conteudo" tabindex="-1">
+    <div class="conteiner">
+      <nav class="migalhas" aria-label="Você está em" id="migalhas"><a href="/">Início</a></nav>
+      <div class="produto" id="produto">
+        <div><div class="esqueleto" style="aspect-ratio:1"></div></div>
+        <div><div class="esqueleto esqueleto-texto"></div><div class="esqueleto esqueleto-texto" style="height:48px"></div></div>
+      </div>
+    </div>
+    <section class="secao marfim-2 oculto" id="combina-secao" aria-labelledby="t-combina">
+      <div class="conteiner">
+        <div class="cabeca-secao"><span class="eyebrow">Combina com</span><h2 id="t-combina">Para completar a expedição</h2></div>
+        <div class="grade-3" id="combina"></div>
+      </div>
+    </section>
+    <dialog class="zoom" id="zoom" aria-label="Foto ampliada"><button class="fechar" type="button" id="fechar-zoom">Fechar</button><img id="zoom-img" alt=""></dialog>
+  </main>
+  <div data-rodape></div>
+  <script type="module" src="/static/js/paginas/produto.js"></script>
+</body>
+</html>

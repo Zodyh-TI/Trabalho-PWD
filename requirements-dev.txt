@@ -1,0 +1,10 @@
+# Desenvolvimento: produção + testes, lint e ferramentas de imagem.
+-r requirements.txt
+
+pytest==9.1.1
+pytest-asyncio==1.4.0
+flake8==7.5.0
+mypy==2.3.1
+ruff==0.16.7
+pillow==13.0.0          # scripts/otimizar_imagens.py
+imageio-ffmpeg==0.8.1   # compressão do vídeo do hero (uso eventual)

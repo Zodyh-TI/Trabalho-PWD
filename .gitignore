@@ -1,0 +1,25 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.db
+*.sqlite3
+.env
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Comprovantes gravados em disco quando não há chave de e-mail configurada.
+# Contêm nome e endereço de quem comprou — não entram no repositório.
+outbox/
+
+# Saída dos servidores quando subidos em segundo plano.
+logs/
+
+# Fotos brutas (geradas por IA) antes de otimizar — scripts/otimizar_imagens.py.
+brutos/

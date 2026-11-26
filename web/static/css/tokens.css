@@ -1,0 +1,58 @@
+/* DROP — design system. Toda cor, fonte e espaço do site vem daqui. */
+:root {
+  /* Cores */
+  --marfim: #F5F2EA;
+  --marfim-2: #ECE7DB;
+  --carvao: #0D0D0D;
+  --grafite: #2A2A2A;
+  --nevoa: #8A8A85;
+  --nevoa-texto: #66665F; /* névoa escurecida: contraste AA sobre o marfim */
+  --verde-alpino: #0F3B2E;
+  --latao: #B08D57;
+  --latao-claro: #CDB287;
+  --alerta: #C2410C;
+  --sucesso: #2F6B4F;
+
+  /* Papéis */
+  --fundo: var(--marfim);
+  --texto: var(--carvao);
+  --texto-2: var(--nevoa-texto);
+  --linha: rgba(176, 141, 87, .45);
+  --linha-neutra: rgba(13, 13, 13, .12);
+
+  /* Tipografia */
+  --serifa: "Cormorant Garamond", "Cormorant", Georgia, "Times New Roman", serif;
+  --sans: "Manrope", "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+  --t-eyebrow: 12px;
+  --t-pequeno: 13px;
+  --t-corpo: 16px;
+  --t-h4: clamp(20px, 1.6vw, 24px);
+  --t-h3: clamp(26px, 2.4vw, 34px);
+  --t-h2: clamp(34px, 4.4vw, 60px);
+  --t-h1: clamp(44px, 7.2vw, 112px);
+
+  /* Espaço (escala de 8px) */
+  --e1: 8px; --e2: 16px; --e3: 24px; --e4: 32px; --e5: 40px;
+  --e6: 48px; --e8: 64px; --e10: 80px; --e12: 96px;
+  --secao: clamp(80px, 12vw, 180px);
+  --largura: 1440px;
+  --gutter: clamp(16px, 4vw, 56px);
+  --raio: 2px;
+
+  /* Movimento */
+  --curva: cubic-bezier(.2, .7, .1, 1);
+  --rapido: 200ms;
+  --medio: 400ms;
+  --lento: 600ms;
+
+  --altura-header: 72px;
+}
+
+/* Aumentar contraste (botão no rodapé) */
+html.alto-contraste {
+  --texto-2: #2A2A2A;
+  --nevoa-texto: #2A2A2A;
+  --linha: rgba(13, 13, 13, .7);
+  --linha-neutra: rgba(13, 13, 13, .5);
+  --latao: #7A5C2E;
+}

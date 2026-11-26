@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Coleções — DROP</title>
+  <meta name="description" content="Pranchas, esquis, velas, relógios de expedição e equipamentos de clube. Filtre por modalidade, preço e edição limitada.">
+  <meta name="theme-color" content="#F5F2EA">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="DROP">
+  <meta property="og:title" content="Coleções — DROP">
+  <meta property="og:description" content="Pranchas, esquis, velas, relógios de expedição e equipamentos de clube. Filtre por modalidade, preço e edição limitada.">
+  <meta property="og:image" content="/static/img/marca/hero-snowboard-poster.webp">
+  <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;500&family=Manrope:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/base.css">
+  <link rel="stylesheet" href="/static/css/componentes.css">
+  <link rel="stylesheet" href="/static/css/paginas.css">
+  <script>try{var h=document.documentElement,m=localStorage.getItem("drop_reduzir_movimento");if(m==="1"||(m===null&&matchMedia("(prefers-reduced-motion: reduce)").matches))h.classList.add("sem-movimento");if(localStorage.getItem("drop_alto_contraste")==="1")h.classList.add("alto-contraste")}catch(e){}</script>
+</head>
+<body>
+  <a class="pular" href="#conteudo">Pular para o conteúdo</a>
+  <div data-header></div>
+  <main id="conteudo" tabindex="-1">
+    <section class="banner" id="banner" aria-labelledby="t-colecao">
+      <div class="conteiner"><span class="eyebrow">Coleção</span><h1 id="t-colecao" style="font-size:clamp(44px,6vw,96px)">Todas as coleções</h1><p id="sub-colecao"></p></div>
+    </section>
+    <div class="conteiner">
+      <form class="filtros" id="filtros" aria-label="Filtros da coleção">
+        <div class="campo"><label for="f-familia">Coleção</label><select id="f-familia" name="familia"><option value="">Todas</option></select></div>
+        <div class="campo"><label for="f-modalidade">Modalidade</label><select id="f-modalidade" name="modalidade"><option value="">Todas</option></select></div>
+        <div class="campo"><label for="f-preco">Preço</label><select id="f-preco" name="preco">
+          <option value="">Qualquer</option><option value="0-1000">Até R$ 1.000</option><option value="1000-5000">R$ 1.000 a 5.000</option>
+          <option value="5000-15000">R$ 5.000 a 15.000</option><option value="15000-">Acima de R$ 15.000</option></select></div>
+        <div class="campo"><label for="f-ordem">Ordenar</label><select id="f-ordem" name="ordem">
+          <option value="">Curadoria</option><option value="novidades">Novidades</option><option value="menor">Menor preço</option><option value="maior">Maior preço</option></select></div>
+        <label class="checkbox" style="min-height:40px"><input type="checkbox" id="f-limitada" name="limitada" value="1"> Edição limitada</label>
+        <span class="total" id="total" aria-live="polite"></span>
+      </form>
+      <div class="grade-produtos" id="grade" style="padding-bottom:var(--secao)"></div>
+    </div>
+  </main>
+  <div data-rodape></div>
+  <script type="module" src="/static/js/paginas/colecao.js"></script>
+</body>
+</html>
