@@ -13,7 +13,7 @@ Regras:
 - **Conquistas**: marcos de comportamento (primeira compra, três coleções,
   edição limitada...), cada uma com um bônus de pontos.
 
-Módulo puro: não importa banco nem FastAPI, então a regra é testada sem subir
+Módulo puro: não importa banco nem Flask, então a regra é testada sem subir
 nada.
 """
 

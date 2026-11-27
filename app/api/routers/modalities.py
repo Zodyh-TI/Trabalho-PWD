@@ -1,15 +1,16 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query, status
+from flask import Blueprint, Response
 from sqlalchemy import select
 
-from app.api.deps import SessionDep
+from app.api.http import ErroHttp, consulta, json
 from app.api.schemas import FamilyOut, FamilyRef, ModalityListItem, ModalityOut
 from app.api.serializers import list_item
 from app.domain.catalog import ProductKind
+from app.infra.db import db
 from app.infra.models import Family, Modality, Product
 
-router = APIRouter(prefix="/api", tags=["modalidades"])
+bp = Blueprint("modalities", __name__, url_prefix="/api")
 
 
 def _ref(familia: Family | None) -> FamilyRef | None:
@@ -39,9 +40,10 @@ def _cartao(m: Modality) -> ModalityListItem:
     )
 
 
-@router.get("/families", response_model=list[FamilyOut], summary="Lista as famílias (abas)")
-async def list_families(session: SessionDep) -> list[FamilyOut]:
-    result = await session.execute(
+@bp.get("/families")
+def list_families() -> Response:
+    """Lista as famílias (abas)."""
+    result = db.session.execute(
         select(Family).where(Family.active.is_(True)).order_by(Family.position, Family.id)
     )
     familias = result.scalars().unique().all()
@@ -63,33 +65,33 @@ async def list_families(session: SessionDep) -> list[FamilyOut]:
                 modalidades=cartoes,
             )
         )
-    return saida
+    return json(saida)
 
 
-@router.get("/modalities", response_model=list[ModalityListItem], summary="Lista as modalidades")
-async def list_modalities(
-    session: SessionDep,
-    family: str | None = Query(default=None, description="Filtra pelo slug da família"),
-) -> list[ModalityListItem]:
-    consulta = select(Modality).where(Modality.active.is_(True))
+@bp.get("/modalities")
+def list_modalities() -> Response:
+    """Lista as modalidades. `?family=<slug>` filtra pela família."""
+    family = consulta("family", str, None)
+    sel = select(Modality).where(Modality.active.is_(True))
     if family is not None:
         # Join explícito em vez de filtrar em Python: a aba de luxo não pode
         # custar carregar o catálogo inteiro para descartar oitenta por cento.
-        consulta = consulta.join(Modality.family).where(Family.slug == family)
-    consulta = consulta.order_by(Modality.position, Modality.id)
+        sel = sel.join(Modality.family).where(Family.slug == family)
+    sel = sel.order_by(Modality.position, Modality.id)
 
-    result = await session.execute(consulta)
-    return [_cartao(m) for m in result.scalars().unique().all()]
+    result = db.session.execute(sel)
+    return json([_cartao(m) for m in result.scalars().unique().all()])
 
 
-@router.get("/modalities/{slug}", response_model=ModalityOut, summary="Detalhe da modalidade")
-async def get_modality(slug: str, session: SessionDep) -> ModalityOut:
-    result = await session.execute(
+@bp.get("/modalities/<slug>")
+def get_modality(slug: str) -> Response:
+    """Detalhe da modalidade."""
+    result = db.session.execute(
         select(Modality).where(Modality.slug == slug, Modality.active.is_(True))
     )
     modalidade = result.scalars().unique().one_or_none()
     if modalidade is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Modalidade não encontrada")
+        raise ErroHttp(404, "Modalidade não encontrada")
 
     ativos = [p for p in modalidade.products if p.active]
     # `ProductKind(...)` não é decorativo: a coluna é `String`, então o driver
@@ -100,7 +102,7 @@ async def get_modality(slug: str, session: SessionDep) -> ModalityOut:
     def e_equipamento(produto: Product) -> bool:
         return ProductKind(produto.kind) is ProductKind.EQUIPAMENTO
 
-    return ModalityOut(
+    return json(ModalityOut(
         slug=modalidade.slug,
         name=modalidade.name,
         tagline=modalidade.tagline,
@@ -112,4 +114,4 @@ async def get_modality(slug: str, session: SessionDep) -> ModalityOut:
         hero_alt=modalidade.hero_alt,
         equipamentos=[list_item(p) for p in ativos if e_equipamento(p)],
         vestuario=[list_item(p) for p in ativos if not e_equipamento(p)],
-    )
+    ))

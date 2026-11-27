@@ -19,7 +19,6 @@ lugar e aponta para ele. Quando as fotos chegarem (ver
 
 from __future__ import annotations
 
-import asyncio
 import json
 import random
 import sys
@@ -27,8 +26,7 @@ import unicodedata
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, func, select
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import Session, selectinload
 
 from app.config import get_settings
 from app.domain.catalog import ProductKind
@@ -38,7 +36,7 @@ from app.domain.orders import OrderStatus
 from app.domain.payments import PaymentMethod, PaymentStatus
 from app.domain.stock import StockEntryKind
 from app.domain.tracking import DURACAO_TOTAL, destino_por_cep
-from app.infra.db import SessionFactory, engine
+from app.infra.db import sessao_avulsa
 from app.infra.models import (
     AddressRow,
     Family,
@@ -153,16 +151,16 @@ def imagens_de_marca() -> dict[str, str]:
 # ------------------------------------------------------------------ upserts
 
 
-async def _por(session: AsyncSession, modelo, **filtro):  # type: ignore[no-untyped-def]
-    return await session.scalar(select(modelo).filter_by(**filtro))
+def _por(session: Session, modelo, **filtro):  # type: ignore[no-untyped-def]
+    return session.scalar(select(modelo).filter_by(**filtro))
 
 
-async def carregar_catalogo(session: AsyncSession, agora: datetime) -> list[Variant]:
+def carregar_catalogo(session: Session, agora: datetime) -> list[Variant]:
     """Cria ou atualiza o catálogo. Devolve as variantes **criadas agora**."""
     marca = imagens_de_marca()
     familias: dict[str, Family] = {}
     for pos, f in enumerate(FAMILIAS):
-        fam = await _por(session, Family, slug=f["slug"]) or Family(slug=f["slug"])
+        fam = _por(session, Family, slug=f["slug"]) or Family(slug=f["slug"])
         fam.name, fam.tagline, fam.summary = f["name"], f["tagline"], f["summary"]
         fam.accent, fam.position, fam.active = f["accent"], pos, True
         fam.image_url = marca[f"familia-{f['slug']}"]
@@ -170,13 +168,13 @@ async def carregar_catalogo(session: AsyncSession, agora: datetime) -> list[Vari
         session.add(fam)
         familias[f["slug"]] = fam
     slugs_familia = [f["slug"] for f in FAMILIAS]
-    for velha in await session.scalars(select(Family).where(Family.slug.not_in(slugs_familia))):
+    for velha in session.scalars(select(Family).where(Family.slug.not_in(slugs_familia))):
         velha.active = False
-    await session.flush()
+    session.flush()
 
     modalidades: dict[str, Modality] = {}
     for pos, (slug, nome, fam_slug, terreno, tagline) in enumerate(MODALIDADES):
-        m = await _por(session, Modality, slug=slug) or Modality(slug=slug)
+        m = _por(session, Modality, slug=slug) or Modality(slug=slug)
         fam = familias[fam_slug]
         m.name, m.tagline, m.terrain, m.family_id = nome, tagline, terreno, fam.id
         m.summary = fam.summary
@@ -185,16 +183,16 @@ async def carregar_catalogo(session: AsyncSession, agora: datetime) -> list[Vari
         session.add(m)
         modalidades[slug] = m
     slugs_mod = [m[0] for m in MODALIDADES]
-    for velha in await session.scalars(select(Modality).where(Modality.slug.not_in(slugs_mod))):
+    for velha in session.scalars(select(Modality).where(Modality.slug.not_in(slugs_mod))):
         velha.active = False
-    await session.flush()
+    session.flush()
 
     familia_da_mod = {m[0]: m[2] for m in MODALIDADES}
     novas: list[Variant] = []
     for pos, p in enumerate(PRODUTOS):
         fam_slug = familia_da_mod[p.modalidade]
         fam_nome = familias[fam_slug].name
-        produto = await _por(session, Product, slug=p.slug)
+        produto = _por(session, Product, slug=p.slug)
         if produto is None:
             # Os mais recentes do catálogo aparecem em NOVIDADES na home.
             produto = Product(slug=p.slug, created_at=agora - timedelta(days=120 - pos * 4))
@@ -206,10 +204,10 @@ async def carregar_catalogo(session: AsyncSession, agora: datetime) -> list[Vari
         produto.material, produto.limited_edition = p.linha, p.limitada
         produto.specs_json = json.dumps(p.specs, ensure_ascii=False)
         produto.position, produto.active = pos, True
-        await session.flush()
+        session.flush()
 
         # Imagens: substituídas a cada rodada (o estado final é sempre o mesmo).
-        await session.execute(
+        session.execute(
             delete(ProductImageRow).where(ProductImageRow.product_id == produto.id)
         )
         for img in _imagens_do_produto(p, fam_nome, TERRENO_DA_FAMILIA[fam_slug]):
@@ -221,24 +219,24 @@ async def carregar_catalogo(session: AsyncSession, agora: datetime) -> list[Vari
             for cor in p.cores:
                 sku = _sku(p.slug, medida, cor)
                 skus_validos.add(sku)
-                v = await _por(session, Variant, sku=sku)
+                v = _por(session, Variant, sku=sku)
                 if v is None:
                     v = Variant(sku=sku, product_id=produto.id, size=medida, color=cor)
                     session.add(v)
                     novas.append(v)
                 v.active = True
-        for v in await session.scalars(select(Variant).where(Variant.product_id == produto.id)):
+        for v in session.scalars(select(Variant).where(Variant.product_id == produto.id)):
             if v.sku not in skus_validos:
                 v.active = False
 
     slugs = [p.slug for p in PRODUTOS]
-    for velho in await session.scalars(select(Product).where(Product.slug.not_in(slugs))):
+    for velho in session.scalars(select(Product).where(Product.slug.not_in(slugs))):
         velho.active = False
-    await session.flush()
+    session.flush()
     return novas
 
 
-async def carregar_contas(session: AsyncSession, agora: datetime) -> dict[str, User]:
+def carregar_contas(session: Session, agora: datetime) -> dict[str, User]:
     settings = get_settings()
     hasher = construir_hasher()
     contas = [
@@ -252,7 +250,7 @@ async def carregar_contas(session: AsyncSession, agora: datetime) -> dict[str, U
     ]
     saida: dict[str, User] = {}
     for i, (email, nome, senha, papel) in enumerate(contas):
-        u = await _por(session, User, email=email)
+        u = _por(session, User, email=email)
         if u is None:
             u = User(email=email, name=nome, password_hash=hasher.hash(senha), role=papel,
                      created_at=agora - timedelta(days=200 - i * 7))
@@ -263,14 +261,14 @@ async def carregar_contas(session: AsyncSession, agora: datetime) -> dict[str, U
                 u.password_hash = hasher.hash(settings.admin_senha)
             u.role = Role.ADMIN
         saida[email] = u
-    await session.flush()
+    session.flush()
 
     # Um endereço salvo para cada conta de demonstração do README.
     for email, (cep, rua, bairro, cidade, uf), numero in [
         (TESTE_EMAIL, ENDERECOS[0], "1000"), (OUTRO_EMAIL, ENDERECOS[1], "500"),
     ]:
         u = saida[email]
-        tem = await session.scalar(
+        tem = session.scalar(
             select(func.count(AddressRow.id)).where(AddressRow.user_id == u.id)
         )
         if not tem:
@@ -322,17 +320,17 @@ def _pedido(rng: random.Random, n: int, conta: User | None, nome: str, variantes
     return pedido
 
 
-async def carregar_historico(session: AsyncSession, contas: dict[str, User],
-                             novas: list[Variant], agora: datetime) -> int:
+def carregar_historico(session: Session, contas: dict[str, User],
+                       novas: list[Variant], agora: datetime) -> int:
     """Pedidos de demonstração para o painel e para "Meus pedidos". Uma vez só."""
-    ja = await session.scalar(
+    ja = session.scalar(
         select(func.count(Order.id)).where(Order.idempotency_key.like("seed-%"))
     )
     if ja:
         return 0
 
     rng = random.Random(2026)
-    variantes = list(await session.scalars(
+    variantes = list(session.scalars(
         select(Variant).join(Product)
         .where(Variant.active.is_(True), Product.active.is_(True))
         .options(selectinload(Variant.product))
@@ -406,7 +404,7 @@ async def carregar_historico(session: AsyncSession, contas: dict[str, User],
     return len(pedidos)
 
 
-def estoque_inicial(session: AsyncSession, novas: list[Variant], agora: datetime) -> None:
+def estoque_inicial(session: Session, novas: list[Variant], agora: datetime) -> None:
     """Saldo de abertura das variantes novas. Algumas baixas de propósito (alertas)."""
     rng = random.Random(7)
     for v in novas:
@@ -418,35 +416,34 @@ def estoque_inicial(session: AsyncSession, novas: list[Variant], agora: datetime
                                       created_at=agora - timedelta(days=175)))
 
 
-async def limpar(session: AsyncSession) -> None:
+def limpar(session: Session) -> None:
     for modelo in (
         ProcessedEvent, PaymentRow, Shipment, OrderItem, Order, StockEntryRow, FavoriteRow,
         AddressRow, ProductImageRow, Variant, Product, Modality, Family, RefreshTokenRow, User,
     ):
-        await session.execute(delete(modelo))
-    await session.commit()
+        session.execute(delete(modelo))
+    session.commit()
 
 
-async def carregar() -> None:
+def carregar() -> None:
     agora = datetime.now(UTC)
-    async with SessionFactory() as session:
+    with sessao_avulsa() as session:
         if "--reset" in sys.argv:
-            await limpar(session)
-        novas = await carregar_catalogo(session, agora)
-        contas = await carregar_contas(session, agora)
-        await session.flush()
+            limpar(session)
+        novas = carregar_catalogo(session, agora)
+        contas = carregar_contas(session, agora)
+        session.flush()
         estoque_inicial(session, novas, agora)
-        await session.flush()
-        n_pedidos = await carregar_historico(session, contas, novas, agora)
-        await session.commit()
+        session.flush()
+        n_pedidos = carregar_historico(session, contas, novas, agora)
+        session.commit()
 
-        total_produtos = await session.scalar(
+        total_produtos = session.scalar(
             select(func.count(Product.id)).where(Product.active.is_(True))
         )
-        total_variantes = await session.scalar(
+        total_variantes = session.scalar(
             select(func.count(Variant.id)).where(Variant.active.is_(True))
         )
-    await engine.dispose()
 
     settings = get_settings()
     print(f"Catálogo: {len(FAMILIAS)} famílias, {len(MODALIDADES)} modalidades, "
@@ -460,4 +457,4 @@ async def carregar() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(carregar())
+    carregar()

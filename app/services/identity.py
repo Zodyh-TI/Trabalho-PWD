@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.domain.identity import (
     Claims,
@@ -82,8 +82,8 @@ class Validade:
 # ------------------------------------------------------------------ emissão
 
 
-async def _emitir_par(
-    session: AsyncSession,
+def _emitir_par(
+    session: Session,
     cofre: Cofre,
     usuario: User,
     validade: Validade,
@@ -130,7 +130,7 @@ async def _emitir_par(
             expires_at=validade_refresh,
         )
     )
-    await _podar_expirados(session, usuario.id, agora)
+    _podar_expirados(session, usuario.id, agora)
     return ParDeTokens(
         access=access,
         refresh=refresh,
@@ -139,7 +139,7 @@ async def _emitir_par(
     )
 
 
-async def _podar_expirados(session: AsyncSession, usuario_id: int, agora: datetime) -> None:
+def _podar_expirados(session: Session, usuario_id: int, agora: datetime) -> None:
     """Apaga os refresh desta conta que já venceram.
 
     Sem isto a tabela cresce para sempre: cada login e cada renovação
@@ -153,7 +153,7 @@ async def _podar_expirados(session: AsyncSession, usuario_id: int, agora: dateti
     detecção existe para pegar — o token copiado voltaria a ser apenas
     "desconhecido".
     """
-    await session.execute(
+    session.execute(
         delete(RefreshTokenRow).where(
             RefreshTokenRow.user_id == usuario_id,
             RefreshTokenRow.expires_at <= agora,
@@ -169,8 +169,8 @@ def nova_familia() -> str:
 # ------------------------------------------------------------------ cadastro
 
 
-async def registrar(
-    session: AsyncSession,
+def registrar(
+    session: Session,
     hasher: HashDeSenha,
     cofre: Cofre,
     *,
@@ -214,21 +214,21 @@ async def registrar(
         # O flush é o que faz o UNIQUE falar. Um `SELECT ... WHERE email = ?`
         # antes do INSERT responderia a mesma pergunta e mentiria sob
         # concorrência: entre a consulta e a gravação cabe o segundo cadastro.
-        await session.flush()
+        session.flush()
     except IntegrityError as erro:
-        await session.rollback()
+        session.rollback()
         raise EmailEmUsoError("já existe uma conta com este e-mail") from erro
 
-    par = await _emitir_par(session, cofre, usuario, validade, agora, nova_familia())
-    await session.commit()
+    par = _emitir_par(session, cofre, usuario, validade, agora, nova_familia())
+    session.commit()
     return par
 
 
 # --------------------------------------------------------------------- login
 
 
-async def autenticar(
-    session: AsyncSession,
+def autenticar(
+    session: Session,
     hasher: HashDeSenha,
     cofre: Cofre,
     *,
@@ -247,7 +247,7 @@ async def autenticar(
     agora = agora or datetime.now(UTC)
     email = normalizar_email(email)
 
-    usuario = await session.scalar(select(User).where(User.email == email))
+    usuario = session.scalar(select(User).where(User.email == email))
 
     # Os dois caminhos que recusam gastam um argon2. Sem isto, o "não existe"
     # responde em microssegundos e o "senha errada" em dezenas de
@@ -272,16 +272,16 @@ async def autenticar(
         usuario.password_hash = hasher.hash(senha)
 
     usuario.last_login_at = agora
-    par = await _emitir_par(session, cofre, usuario, validade, agora, nova_familia())
-    await session.commit()
+    par = _emitir_par(session, cofre, usuario, validade, agora, nova_familia())
+    session.commit()
     return par
 
 
 # ------------------------------------------------------------------ renovação
 
 
-async def renovar(
-    session: AsyncSession,
+def renovar(
+    session: Session,
     cofre: Cofre,
     *,
     refresh_token: str,
@@ -305,7 +305,7 @@ async def renovar(
     agora = agora or datetime.now(UTC)
     claims = cofre.abrir(refresh_token, TipoDeToken.REFRESH)
 
-    linha = await session.scalar(
+    linha = session.scalar(
         select(RefreshTokenRow).where(RefreshTokenRow.jti == claims.jti)
     )
     if linha is None:
@@ -314,24 +314,24 @@ async def renovar(
         raise TokenInvalidoError("refresh desconhecido")
 
     if linha.revoked_at is not None:
-        await _revogar_familia(session, linha.family, agora)
-        await session.commit()
+        _revogar_familia(session, linha.family, agora)
+        session.commit()
         raise ReusoDeTokenError("refresh já utilizado")
 
     if linha.expires_at <= agora:
         raise TokenInvalidoError("refresh expirado")
 
-    usuario = await session.get(User, linha.user_id)
+    usuario = session.get(User, linha.user_id)
     if usuario is None or not usuario.active:
         # Conta desativada no meio de uma sessão: o refresh é o ponto onde
         # isso passa a valer. É o preço de o access não ser revogável — a
         # janela de estrago é o tempo de vida dele, não trinta dias.
         raise TokenInvalidoError("conta indisponível")
 
-    par = await _emitir_par(session, cofre, usuario, validade, agora, linha.family)
+    par = _emitir_par(session, cofre, usuario, validade, agora, linha.family)
     linha.revoked_at = agora
     linha.replaced_by = _jti_do(cofre, par.refresh)
-    await session.commit()
+    session.commit()
     return par
 
 
@@ -346,14 +346,14 @@ def _jti_do(cofre: Cofre, refresh: str) -> str:
     return cofre.abrir(refresh, TipoDeToken.REFRESH).jti
 
 
-async def _revogar_familia(session: AsyncSession, familia: str, agora: datetime) -> None:
+def _revogar_familia(session: Session, familia: str, agora: datetime) -> None:
     """Derruba todos os refresh vivos de uma família.
 
     UPDATE em massa e não laço sobre objetos carregados: a lista pode ter
     dezenas de linhas de meses de renovação, e carregar todas para marcar uma
     coluna é ida de banco por nada.
     """
-    await session.execute(
+    session.execute(
         update(RefreshTokenRow)
         .where(RefreshTokenRow.family == familia, RefreshTokenRow.revoked_at.is_(None))
         .values(revoked_at=agora)
@@ -363,8 +363,8 @@ async def _revogar_familia(session: AsyncSession, familia: str, agora: datetime)
 # -------------------------------------------------------------------- logout
 
 
-async def encerrar(
-    session: AsyncSession,
+def encerrar(
+    session: Session,
     cofre: Cofre,
     *,
     refresh_token: str,
@@ -386,20 +386,20 @@ async def encerrar(
     except TokenInvalidoError:
         return
 
-    linha = await session.scalar(
+    linha = session.scalar(
         select(RefreshTokenRow).where(RefreshTokenRow.jti == claims.jti)
     )
     if linha is None:
         return
-    await _revogar_familia(session, linha.family, agora)
-    await session.commit()
+    _revogar_familia(session, linha.family, agora)
+    session.commit()
 
 
 # ----------------------------------------------------------------- consulta
 
 
-async def usuario_do_access(
-    session: AsyncSession,
+def usuario_do_access(
+    session: Session,
     cofre: Cofre,
     token: str,
 ) -> User:
@@ -412,7 +412,7 @@ async def usuario_do_access(
     primária.
     """
     claims = cofre.abrir(token, TipoDeToken.ACCESS)
-    usuario = await session.get(User, claims.usuario_id)
+    usuario = session.get(User, claims.usuario_id)
     if usuario is None or not usuario.active:
         raise TokenInvalidoError("conta indisponível")
     return usuario

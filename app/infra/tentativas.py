@@ -4,7 +4,7 @@ A regra de quando fechar é do domínio (`avaliar_tentativas`); o que existe
 aqui é só o lugar onde os carimbos ficam guardados.
 
 **O que isto é e o que não é.** Em um processo, funciona. Com quatro workers
-de uvicorn, cada um tem o seu — o limite efetivo vira quatro vezes o
+WSGI, cada um tem o seu — o limite efetivo vira quatro vezes o
 configurado, porque o balanceador espalha as tentativas. A forma honesta de
 resolver é um contador compartilhado (Redis `INCR` com `EXPIRE`), e o que
 muda nesse dia é esta classe inteira: a política, o cálculo e quem chama

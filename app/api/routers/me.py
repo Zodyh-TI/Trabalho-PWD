@@ -9,7 +9,7 @@
     DELETE /api/me/favorites/{slug}   desfavorita
     GET    /api/me/clube              DROP Clube: pontos, nível e conquistas
 
-O router inteiro exige login (dependência no `APIRouter`), e **toda**
+O blueprint inteiro exige login (`before_request`), e **toda**
 consulta filtra por `user_id == usuario.id`. O id que vem da URL nunca é
 usado sozinho: `_endereco_meu` busca pelo par (id, dono), então o endereço de
 outra pessoa simplesmente não é encontrado — 404, e não 403, para não
@@ -18,11 +18,12 @@ confirmar que aquele id existe.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from flask import Blueprint, Response
 from sqlalchemy import func, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
-from app.api.deps import SessionDep, UsuarioDep, usuario_atual
+from app.api.deps import usuario_atual
+from app.api.http import ErroHttp, corpo, json, sem_conteudo
 from app.api.schemas import (
     ClubeOut,
     ConquistaOut,
@@ -31,21 +32,24 @@ from app.api.schemas import (
     FavoritoIn,
     LancamentoOut,
     NivelOut,
-    ProductListItem,
 )
 from app.api.serializers import list_item
 from app.domain.address import UFS
 from app.domain.fidelidade import NIVEIS, Nivel
 from app.domain.money import Money
 from app.infra.brasilapi import CepError, normalizar
+from app.infra.db import db
 from app.infra.models import AddressRow, FavoriteRow, Product, User
 from app.services.fidelidade import placar_da_conta
 
-router = APIRouter(
-    prefix="/api/me",
-    tags=["minha conta"],
-    dependencies=[Depends(usuario_atual)],
-)
+bp = Blueprint("me", __name__, url_prefix="/api/me")
+
+
+@bp.before_request
+def _exige_login() -> None:
+    """O blueprint inteiro exige login: sem token válido, 401 antes da rota."""
+    usuario_atual()
+
 
 MAX_ENDERECOS = 20
 
@@ -70,159 +74,165 @@ def _saida(e: AddressRow) -> EnderecoSalvoOut:
     )
 
 
-def _validar(corpo: EnderecoSalvoIn) -> tuple[str, str]:
+def _validar(dados: EnderecoSalvoIn) -> tuple[str, str]:
     try:
-        digitos = normalizar(corpo.cep)
+        digitos = normalizar(dados.cep)
     except CepError as erro:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=erro.mensagem) from erro
-    uf = corpo.uf.strip().upper()
+        raise ErroHttp(422, erro.mensagem) from erro
+    uf = dados.uf.strip().upper()
     if uf not in UFS:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"UF desconhecida: {uf}")
+        raise ErroHttp(422, f"UF desconhecida: {uf}")
     return f"{digitos[:5]}-{digitos[5:]}", uf
 
 
-async def _endereco_meu(session: AsyncSession, endereco_id: int, usuario: User) -> AddressRow:
+def _endereco_meu(session: Session, endereco_id: int, usuario: User) -> AddressRow:
     """O endereço pelo par (id, dono). De outra pessoa = não existe = 404."""
-    achado = await session.scalar(
+    achado = session.scalar(
         select(AddressRow).where(
             AddressRow.id == endereco_id,
             AddressRow.user_id == usuario.id,
         )
     )
     if achado is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Endereço não encontrado")
+        raise ErroHttp(404, "Endereço não encontrado")
     return achado
 
 
-async def _so_um_padrao(session: AsyncSession, usuario: User, manter: AddressRow) -> None:
-    await session.execute(
+def _so_um_padrao(session: Session, usuario: User, manter: AddressRow) -> None:
+    session.execute(
         update(AddressRow)
         .where(AddressRow.user_id == usuario.id, AddressRow.id != manter.id)
         .values(is_default=False)
     )
 
 
-def _aplicar(e: AddressRow, corpo: EnderecoSalvoIn, cep: str, uf: str) -> None:
-    e.label = corpo.rotulo.strip()
-    e.recipient = corpo.destinatario.strip()
+def _aplicar(e: AddressRow, dados: EnderecoSalvoIn, cep: str, uf: str) -> None:
+    e.label = dados.rotulo.strip()
+    e.recipient = dados.destinatario.strip()
     e.zip_code = cep
-    e.street = corpo.logradouro.strip()
-    e.street_number = corpo.numero.strip()
-    e.complement = corpo.complemento.strip()
-    e.district = corpo.bairro.strip()
-    e.city = corpo.cidade.strip()
+    e.street = dados.logradouro.strip()
+    e.street_number = dados.numero.strip()
+    e.complement = dados.complemento.strip()
+    e.district = dados.bairro.strip()
+    e.city = dados.cidade.strip()
     e.state = uf
-    e.is_default = corpo.padrao
+    e.is_default = dados.padrao
 
 
-@router.get("/addresses", response_model=list[EnderecoSalvoOut], summary="Meus endereços")
-async def listar_enderecos(usuario: UsuarioDep, session: SessionDep) -> list[EnderecoSalvoOut]:
-    linhas = await session.scalars(
+@bp.get("/addresses")
+def listar_enderecos() -> Response:
+    """Meus endereços."""
+    usuario, session = usuario_atual(), db.session
+    linhas = session.scalars(
         select(AddressRow)
         .where(AddressRow.user_id == usuario.id)
         .order_by(AddressRow.is_default.desc(), AddressRow.id)
     )
-    return [_saida(e) for e in linhas]
+    return json([_saida(e) for e in linhas])
 
 
-@router.post(
-    "/addresses",
-    response_model=EnderecoSalvoOut,
-    status_code=status.HTTP_201_CREATED,
-    summary="Cadastra endereço",
-)
-async def criar_endereco(
-    corpo: EnderecoSalvoIn, usuario: UsuarioDep, session: SessionDep
-) -> EnderecoSalvoOut:
-    cep, uf = _validar(corpo)
-    quantos = await session.scalar(
+@bp.post("/addresses")
+def criar_endereco() -> Response:
+    """Cadastra endereço."""
+    usuario, session = usuario_atual(), db.session
+    dados = corpo(EnderecoSalvoIn)
+    cep, uf = _validar(dados)
+    quantos = session.scalar(
         select(func.count(AddressRow.id)).where(AddressRow.user_id == usuario.id)
     ) or 0
     if quantos >= MAX_ENDERECOS:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail="Limite de endereços atingido")
+        raise ErroHttp(409, "Limite de endereços atingido")
 
     # O dono vem do token, nunca do corpo: não há campo `user_id` no schema
     # de entrada justamente para que ninguém cadastre endereço em nome de outro.
     endereco = AddressRow(user_id=usuario.id)
-    _aplicar(endereco, corpo, cep, uf)
+    _aplicar(endereco, dados, cep, uf)
     if quantos == 0:
         endereco.is_default = True  # o primeiro é o padrão
     session.add(endereco)
-    await session.flush()
+    session.flush()
     if endereco.is_default:
-        await _so_um_padrao(session, usuario, endereco)
-    await session.commit()
-    await session.refresh(endereco)
-    return _saida(endereco)
+        _so_um_padrao(session, usuario, endereco)
+    session.commit()
+    session.refresh(endereco)
+    return json(_saida(endereco), status=201)
 
 
-@router.put("/addresses/{endereco_id}", response_model=EnderecoSalvoOut, summary="Edita")
-async def editar_endereco(
-    endereco_id: int, corpo: EnderecoSalvoIn, usuario: UsuarioDep, session: SessionDep
-) -> EnderecoSalvoOut:
-    endereco = await _endereco_meu(session, endereco_id, usuario)
-    cep, uf = _validar(corpo)
-    _aplicar(endereco, corpo, cep, uf)
+@bp.put("/addresses/<int:endereco_id>")
+def editar_endereco(endereco_id: int) -> Response:
+    """Edita."""
+    usuario, session = usuario_atual(), db.session
+    endereco = _endereco_meu(session, endereco_id, usuario)
+    dados = corpo(EnderecoSalvoIn)
+    cep, uf = _validar(dados)
+    _aplicar(endereco, dados, cep, uf)
     if endereco.is_default:
-        await _so_um_padrao(session, usuario, endereco)
-    await session.commit()
-    await session.refresh(endereco)
-    return _saida(endereco)
+        _so_um_padrao(session, usuario, endereco)
+    session.commit()
+    session.refresh(endereco)
+    return json(_saida(endereco))
 
 
-@router.delete(
-    "/addresses/{endereco_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Apaga"
-)
-async def apagar_endereco(endereco_id: int, usuario: UsuarioDep, session: SessionDep) -> Response:
-    endereco = await _endereco_meu(session, endereco_id, usuario)
-    await session.delete(endereco)
-    await session.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+@bp.delete("/addresses/<int:endereco_id>")
+def apagar_endereco(endereco_id: int) -> Response:
+    """Apaga."""
+    usuario, session = usuario_atual(), db.session
+    endereco = _endereco_meu(session, endereco_id, usuario)
+    session.delete(endereco)
+    session.commit()
+    return sem_conteudo()
 
 
 # ---------------------------------------------------------------- favoritos
 
 
-@router.get("/favorites", response_model=list[ProductListItem], summary="Meus favoritos")
-async def listar_favoritos(usuario: UsuarioDep, session: SessionDep) -> list[ProductListItem]:
-    produtos = await session.scalars(
+@bp.get("/favorites")
+def listar_favoritos() -> Response:
+    """Meus favoritos."""
+    usuario, session = usuario_atual(), db.session
+    produtos = session.scalars(
         select(Product)
         .join(FavoriteRow, FavoriteRow.product_id == Product.id)
         .where(FavoriteRow.user_id == usuario.id, Product.active.is_(True))
         .order_by(FavoriteRow.created_at.desc())
     )
-    return [list_item(p) for p in produtos.unique()]
+    return json([list_item(p) for p in produtos.unique()])
 
 
-@router.post("/favorites", status_code=status.HTTP_204_NO_CONTENT, summary="Favorita")
-async def favoritar(corpo: FavoritoIn, usuario: UsuarioDep, session: SessionDep) -> Response:
-    produto_id = await session.scalar(
-        select(Product.id).where(Product.slug == corpo.slug, Product.active.is_(True))
+@bp.post("/favorites")
+def favoritar() -> Response:
+    """Favorita."""
+    usuario, session = usuario_atual(), db.session
+    dados = corpo(FavoritoIn)
+    produto_id = session.scalar(
+        select(Product.id).where(Product.slug == dados.slug, Product.active.is_(True))
     )
     if produto_id is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Produto não encontrado")
-    ja = await session.scalar(
+        raise ErroHttp(404, "Produto não encontrado")
+    ja = session.scalar(
         select(FavoriteRow.id).where(
             FavoriteRow.user_id == usuario.id, FavoriteRow.product_id == produto_id
         )
     )
     if ja is None:  # idempotente: favoritar duas vezes não é erro
         session.add(FavoriteRow(user_id=usuario.id, product_id=produto_id))
-        await session.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+        session.commit()
+    return sem_conteudo()
 
 
-@router.delete("/favorites/{slug}", status_code=status.HTTP_204_NO_CONTENT, summary="Desfavorita")
-async def desfavoritar(slug: str, usuario: UsuarioDep, session: SessionDep) -> Response:
-    favorito = await session.scalar(
+@bp.delete("/favorites/<slug>")
+def desfavoritar(slug: str) -> Response:
+    """Desfavorita."""
+    usuario, session = usuario_atual(), db.session
+    favorito = session.scalar(
         select(FavoriteRow)
         .join(Product, Product.id == FavoriteRow.product_id)
         .where(FavoriteRow.user_id == usuario.id, Product.slug == slug)
     )
     if favorito is not None:
-        await session.delete(favorito)
-        await session.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+        session.delete(favorito)
+        session.commit()
+    return sem_conteudo()
 
 
 # --------------------------------------------------------------- DROP Clube
@@ -232,11 +242,12 @@ def _nivel(n: Nivel) -> NivelOut:
     return NivelOut(slug=n.slug, nome=n.nome, minimo=n.minimo, beneficio=n.beneficio)
 
 
-@router.get("/clube", response_model=ClubeOut, summary="Pontos, nível e conquistas")
-async def meu_clube(usuario: UsuarioDep, session: SessionDep) -> ClubeOut:
+@bp.get("/clube")
+def meu_clube() -> Response:
     """Gamificação da conta. Calculada a partir dos pedidos pagos **desta** conta."""
-    placar, extrato = await placar_da_conta(session, usuario.id)
-    return ClubeOut(
+    usuario, session = usuario_atual(), db.session
+    placar, extrato = placar_da_conta(session, usuario.id)
+    return json(ClubeOut(
         pontos=placar.pontos,
         pontos_compras=placar.pontos_compras,
         pontos_bonus=placar.pontos_bonus,
@@ -256,4 +267,4 @@ async def meu_clube(usuario: UsuarioDep, session: SessionDep) -> ClubeOut:
             )
             for lanc in extrato
         ],
-    )
+    ))

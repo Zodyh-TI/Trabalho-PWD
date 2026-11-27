@@ -36,7 +36,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import Select, func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 from sqlalchemy.orm import selectinload
 
 from app.domain.identity import Role
@@ -191,8 +191,8 @@ class SaldoDeVariante:
         return "normal"
 
 
-async def saldos(
-    session: AsyncSession,
+def saldos(
+    session: Session,
     minimo_padrao: int,
     *,
     apenas_ativas: bool = True,
@@ -223,7 +223,7 @@ async def saldos(
         consulta = consulta.where(Variant.active.is_(True))
 
     resultado: list[SaldoDeVariante] = []
-    for variante in (await session.scalars(consulta)).unique().all():
+    for variante in (session.scalars(consulta)).unique().all():
         try:
             saldo = compute_balance(variante.to_domain_entries())
         except LedgerInconsistencyError:
@@ -252,8 +252,8 @@ async def saldos(
     return resultado
 
 
-async def vendidos_por_sku(
-    session: AsyncSession, periodo: Periodo | None = None
+def vendidos_por_sku(
+    session: Session, periodo: Periodo | None = None
 ) -> dict[str, int]:
     """Quantas peças de cada SKU saíram, em pedidos que viraram dinheiro."""
     consulta = _faturaveis(
@@ -264,7 +264,7 @@ async def vendidos_por_sku(
             periodo,
         )
     )
-    return {sku: int(quantidade) for sku, quantidade in (await session.execute(consulta)).all()}
+    return {sku: int(quantidade) for sku, quantidade in (session.execute(consulta)).all()}
 
 
 # ------------------------------------------------------------------- resumo
@@ -287,13 +287,13 @@ class Resumo:
     faturamento_anterior_cents: int
 
 
-async def resumo(
-    session: AsyncSession, periodo: Periodo, minimo_padrao: int
+def resumo(
+    session: Session, periodo: Periodo, minimo_padrao: int
 ) -> Resumo:
-    faturamento = await session.scalar(
+    faturamento = session.scalar(
         _faturaveis(_no_periodo(select(func.coalesce(func.sum(Order.total_cents), 0)), periodo))
     )
-    vendas = await session.scalar(
+    vendas = session.scalar(
         _faturaveis(_no_periodo(select(func.count(Order.id)), periodo))
     )
 
@@ -302,11 +302,11 @@ async def resumo(
         fim=periodo.inicio,
         rotulo="período anterior",
     )
-    faturamento_antes = await session.scalar(
+    faturamento_antes = session.scalar(
         _faturaveis(_no_periodo(select(func.coalesce(func.sum(Order.total_cents), 0)), anterior))
     )
 
-    pecas = await session.scalar(
+    pecas = session.scalar(
         _faturaveis(
             _no_periodo(
                 select(func.coalesce(func.sum(OrderItem.quantity), 0)).join(
@@ -317,16 +317,16 @@ async def resumo(
         )
     )
 
-    pendentes = await session.scalar(
+    pendentes = session.scalar(
         select(func.count(Order.id)).where(Order.status == OrderStatus.PENDING)
     )
     # Administrador não é cliente: sem o filtro, uma loja recém-aberta anuncia
     # "1 cliente cadastrado" que é a própria pessoa lendo o painel.
-    clientes = await session.scalar(
+    clientes = session.scalar(
         select(func.count(User.id)).where(User.role != Role.ADMIN)
     )
 
-    lista = await saldos(session, minimo_padrao)
+    lista = saldos(session, minimo_padrao)
     por_situacao: defaultdict[str, int] = defaultdict(int)
     for item in lista:
         por_situacao[item.situacao] += 1
@@ -393,7 +393,7 @@ def _rotulo(quando: datetime, balde: str) -> str:
     return quando.strftime("%d/%m")
 
 
-async def serie(session: AsyncSession, periodo: Periodo) -> list[PontoDaSerie]:
+def serie(session: Session, periodo: Periodo) -> list[PontoDaSerie]:
     """Faturamento e número de vendas por balde de tempo.
 
     **Os baldes vazios entram com zero.** Um gráfico que pula o dia sem venda
@@ -408,7 +408,7 @@ async def serie(session: AsyncSession, periodo: Periodo) -> list[PontoDaSerie]:
     consulta agregada por dialeto, não Python mais esperto.
     """
     linhas = (
-        await session.execute(
+        session.execute(
             _faturaveis(
                 _no_periodo(select(Order.created_at, Order.total_cents), periodo)
             ).order_by(Order.created_at)
@@ -450,8 +450,8 @@ class LinhaDeRanking:
     faturamento_cents: int
 
 
-async def mais_vendidos(
-    session: AsyncSession, periodo: Periodo, limite: int = 8
+def mais_vendidos(
+    session: Session, periodo: Periodo, limite: int = 8
 ) -> list[LinhaDeRanking]:
     """Os produtos que mais saíram, por peça vendida.
 
@@ -480,12 +480,12 @@ async def mais_vendidos(
         LinhaDeRanking(
             rotulo=nome, detalhe="", quantidade=int(quantidade), faturamento_cents=int(total)
         )
-        for nome, quantidade, total in (await session.execute(consulta)).all()
+        for nome, quantidade, total in (session.execute(consulta)).all()
     ]
 
 
-async def por_categoria(
-    session: AsyncSession, periodo: Periodo, limite: int = 8
+def por_categoria(
+    session: Session, periodo: Periodo, limite: int = 8
 ) -> list[LinhaDeRanking]:
     """Vendas por modalidade — que é o que esta loja chama de categoria.
 
@@ -520,7 +520,7 @@ async def por_categoria(
         LinhaDeRanking(
             rotulo=nome, detalhe="", quantidade=int(quantidade), faturamento_cents=int(total)
         )
-        for nome, quantidade, total in (await session.execute(consulta)).all()
+        for nome, quantidade, total in (session.execute(consulta)).all()
     ]
 
 

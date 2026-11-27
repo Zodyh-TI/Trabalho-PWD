@@ -5,7 +5,6 @@
 
     Loja   http://localhost:8000
     Painel http://localhost:8000/painel/
-    API    http://localhost:8000/docs
 
 Ctrl+C derruba o servidor.
 """
@@ -55,7 +54,8 @@ def main() -> None:
 
     (RAIZ / "logs").mkdir(exist_ok=True)
     loja = subprocess.Popen(
-        [PY, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000"],
+        [PY, "-m", "flask", "--app", "app.main:app", "run", "--host", "127.0.0.1",
+         "--port", "8000"],
         cwd=RAIZ, env=AMBIENTE,
     )
 
@@ -68,7 +68,6 @@ def main() -> None:
                 "  Loja    http://localhost:8000\n"
                 "  Painel  http://localhost:8000/painel/\n"
                 "  Teste   teste@drop.com / Teste@2025\n"
-                "  API     http://localhost:8000/docs\n"
                 "  Ctrl+C para parar\n"
                 "========================================================\n"
             )

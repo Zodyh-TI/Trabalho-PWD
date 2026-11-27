@@ -25,8 +25,8 @@ As duas escritas (produto e estoque) são o outro lado da mesma moeda: elas
 gravam na tabela da loja, então o efeito aparece na vitrine na requisição
 seguinte, pelo mesmo caminho de sempre.
 
-O router inteiro exige administrador. A dependência está na declaração, não
-em cada função — endpoint novo entra protegido por padrão.
+O blueprint inteiro exige administrador. A checagem está no `before_request`,
+não em cada função — endpoint novo entra protegido por padrão.
 """
 
 from __future__ import annotations
@@ -35,15 +35,15 @@ import csv
 import io
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import StreamingResponse
+from flask import Blueprint, Response
 from sqlalchemy import func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import SessionDep, SettingsDep, admin_atual
+from app.api.deps import admin_atual
+from app.api.http import ErroHttp, corpo, json
+from app.api.http import consulta as param
 from app.api.schemas import EnderecoOut, OrderItemOut, PaymentOut
 from app.api.schemas_painel import (
     AlertaOut,
@@ -62,32 +62,39 @@ from app.api.schemas_painel import (
     VendaDetalheOut,
     VendaLinhaOut,
 )
+from app.config import get_settings
 from app.domain.address import Endereco
 from app.domain.money import Money
 from app.domain.orders import OrderStatus
 from app.domain.payments import PaymentMethod, PaymentStatus
 from app.domain.stock import StockEntryKind, compute_balance
+from app.infra.db import db
 from app.infra.models import Order, Product, StockEntryRow, User, Variant
 from app.services import analytics
 from app.services.fidelidade import placar_da_conta
 
-router = APIRouter(
-    prefix="/api/painel",
-    tags=["painel"],
-    dependencies=[Depends(admin_atual)],
-)
-
-FaixaDep = Annotated[str, Query(description="hoje · 7d · 30d · 3m · 6m · 1a")]
-DeDep = Annotated[date | None, Query(description="Início do período personalizado")]
-AteDep = Annotated[date | None, Query(description="Fim, incluído por inteiro")]
+bp = Blueprint("painel", __name__, url_prefix="/api/painel")
 
 
-def _periodo(faixa: str, de: date | None, ate: date | None) -> analytics.Periodo:
+@bp.before_request
+def _so_admin() -> None:
+    admin_atual()
+
+
+def _datas() -> tuple[date | None, date | None]:
+    """`de` (início do período personalizado) e `ate` (fim, incluído inteiro)."""
+    return param("de", date | None, None), param("ate", date | None, None)
+
+
+def _periodo() -> analytics.Periodo:
+    """O período da query string: `faixa` (hoje · 7d · 30d · 3m · 6m · 1a), `de`, `ate`."""
+    faixa = param("faixa", str, "30d")
+    de, ate = _datas()
     try:
         return analytics.periodo_de(faixa, de, ate)
     except ValueError as erro:
         # 422 e não 400: o pedido está bem formado, o valor é que não serve.
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(erro)) from erro
+        raise ErroHttp(422, str(erro)) from erro
 
 
 def _dinheiro(cents: int) -> Decimal:
@@ -97,16 +104,11 @@ def _dinheiro(cents: int) -> Decimal:
 # -------------------------------------------------------------------- cartões
 
 
-@router.get("/resumo", response_model=ResumoOut, summary="Os oito cartões")
-async def ver_resumo(
-    session: SessionDep,
-    settings: SettingsDep,
-    faixa: FaixaDep = "30d",
-    de: DeDep = None,
-    ate: AteDep = None,
-) -> ResumoOut:
-    periodo = _periodo(faixa, de, ate)
-    dados = await analytics.resumo(session, periodo, settings.estoque_minimo_padrao)
+@bp.get("/resumo")
+def ver_resumo() -> Response:
+    """Os oito cartões."""
+    periodo = _periodo()
+    dados = analytics.resumo(db.session, periodo, get_settings().estoque_minimo_padrao)
 
     # Variação contra o período anterior. `None` quando o anterior foi zero:
     # de zero para qualquer coisa não é "+100%", é "não havia base" — e
@@ -116,7 +118,7 @@ async def ver_resumo(
         delta = dados.faturamento_cents - dados.faturamento_anterior_cents
         variacao = round(delta * 100 / dados.faturamento_anterior_cents, 1)
 
-    return ResumoOut(
+    return json(ResumoOut(
         faturamento=_dinheiro(dados.faturamento_cents),
         vendas=dados.vendas,
         ticket_medio=_dinheiro(dados.ticket_medio_cents),
@@ -131,19 +133,14 @@ async def ver_resumo(
         periodo=periodo.rotulo,
         de=periodo.inicio,
         ate=periodo.fim,
-    )
+    ))
 
 
 # --------------------------------------------------------------------- séries
 
 
-@router.get("/serie", response_model=SerieOut, summary="Faturamento e vendas no tempo")
-async def ver_serie(
-    session: SessionDep,
-    faixa: FaixaDep = "30d",
-    de: DeDep = None,
-    ate: AteDep = None,
-) -> SerieOut:
+@bp.get("/serie")
+def ver_serie() -> Response:
     """Uma série com as duas medidas, e **dois gráficos** na tela.
 
     Faturamento e contagem vêm juntos porque saem da mesma varredura de
@@ -151,9 +148,9 @@ async def ver_serie(
     unidades não compartilham escala, e o gráfico de dois eixos y é o erro
     que faz duas curvas se cruzarem em pontos que não significam nada.
     """
-    periodo = _periodo(faixa, de, ate)
-    pontos = await analytics.serie(session, periodo)
-    return SerieOut(
+    periodo = _periodo()
+    pontos = analytics.serie(db.session, periodo)
+    return json(SerieOut(
         periodo=periodo.rotulo,
         balde=periodo.balde,
         pontos=[
@@ -167,59 +164,48 @@ async def ver_serie(
         ],
         total=_dinheiro(sum(p.faturamento_cents for p in pontos)),
         vendas=sum(p.vendas for p in pontos),
-    )
+    ))
 
 
-@router.get("/mais-vendidos", response_model=list[RankingOut], summary="Ranking de produto")
-async def ver_mais_vendidos(
-    session: SessionDep,
-    faixa: FaixaDep = "30d",
-    de: DeDep = None,
-    ate: AteDep = None,
-    limite: Annotated[int, Query(ge=1, le=30)] = 8,
-) -> list[RankingOut]:
-    linhas = await analytics.mais_vendidos(session, _periodo(faixa, de, ate), limite)
-    return [
+@bp.get("/mais-vendidos")
+def ver_mais_vendidos() -> Response:
+    """Ranking de produto."""
+    periodo = _periodo()
+    limite = param("limite", int, 8, ge=1, le=30)
+    return _ranking(analytics.mais_vendidos(db.session, periodo, limite))
+
+
+def _ranking(linhas: list[Any]) -> Response:
+    return json([
         RankingOut(
             rotulo=linha.rotulo,
             quantidade=linha.quantidade,
             faturamento=_dinheiro(linha.faturamento_cents),
         )
         for linha in linhas
-    ]
+    ])
 
 
-@router.get("/categorias", response_model=list[RankingOut], summary="Vendas por modalidade")
-async def ver_categorias(
-    session: SessionDep,
-    faixa: FaixaDep = "30d",
-    de: DeDep = None,
-    ate: AteDep = None,
-    limite: Annotated[int, Query(ge=1, le=30)] = 8,
-) -> list[RankingOut]:
-    linhas = await analytics.por_categoria(session, _periodo(faixa, de, ate), limite)
-    return [
-        RankingOut(
-            rotulo=linha.rotulo,
-            quantidade=linha.quantidade,
-            faturamento=_dinheiro(linha.faturamento_cents),
-        )
-        for linha in linhas
-    ]
+@bp.get("/categorias")
+def ver_categorias() -> Response:
+    """Vendas por modalidade."""
+    periodo = _periodo()
+    limite = param("limite", int, 8, ge=1, le=30)
+    return _ranking(analytics.por_categoria(db.session, periodo, limite))
 
 
 # -------------------------------------------------------------------- estoque
 
 
-async def _estoque(
-    session: AsyncSession,
+def _estoque(
+    session: Session,
     minimo_padrao: int,
     situacao: str,
     busca: str,
     limite: int,
 ) -> EstoqueOut:
-    lista = await analytics.saldos(session, minimo_padrao)
-    vendidos = await analytics.vendidos_por_sku(session)
+    lista = analytics.saldos(session, minimo_padrao)
+    vendidos = analytics.vendidos_por_sku(session)
 
     # As contagens são do catálogo inteiro, **antes** do filtro: os números
     # do topo não podem mudar conforme quem olha digita na busca. Contador
@@ -274,34 +260,32 @@ async def _estoque(
     )
 
 
-@router.get("/estoque", response_model=EstoqueOut, summary="A tabela de estoque")
-async def ver_estoque(
-    session: SessionDep,
-    settings: SettingsDep,
-    situacao: Annotated[str, Query(description="todos · disponivel · baixo · zerado")] = "todos",
-    busca: Annotated[str, Query(description="Nome do produto ou SKU")] = "",
-    limite: Annotated[int, Query(ge=1, le=500)] = 200,
-) -> EstoqueOut:
-    return await _estoque(session, settings.estoque_minimo_padrao, situacao, busca, limite)
+@bp.get("/estoque")
+def ver_estoque() -> Response:
+    """A tabela de estoque. `situacao`: todos · disponivel · baixo · zerado;
+    `busca`: nome do produto ou SKU."""
+    situacao = param("situacao", str, "todos")
+    busca = param("busca", str, "")
+    limite = param("limite", int, 200, ge=1, le=500)
+    return json(
+        _estoque(db.session, get_settings().estoque_minimo_padrao, situacao, busca, limite)
+    )
 
 
-@router.get("/alertas", response_model=list[AlertaOut], summary="Estoque baixo e zerado")
-async def ver_alertas(
-    session: SessionDep,
-    settings: SettingsDep,
-    limite: Annotated[int, Query(ge=1, le=50)] = 12,
-) -> list[AlertaOut]:
+@bp.get("/alertas")
+def ver_alertas() -> Response:
     """O que precisa de reposição, do mais urgente para o menos.
 
     Zerado antes de baixo, e dentro de cada grupo o menor saldo primeiro. É a
     ordem em que alguém agiria — e uma lista de alerta ordenada por outra
     coisa é uma lista que se para de ler.
     """
-    lista = await analytics.saldos(session, settings.estoque_minimo_padrao)
+    limite = param("limite", int, 12, ge=1, le=50)
+    lista = analytics.saldos(db.session, get_settings().estoque_minimo_padrao)
     criticos = [i for i in lista if i.situacao in {"baixo", "zerado"}]
     ordem = {"zerado": 0, "baixo": 1}
     criticos.sort(key=lambda i: (ordem[i.situacao], i.disponivel, i.produto))
-    return [
+    return json([
         AlertaOut(
             sku=i.sku,
             produto=i.produto,
@@ -312,7 +296,7 @@ async def ver_alertas(
             situacao=i.situacao,
         )
         for i in criticos[:limite]
-    ]
+    ])
 
 
 # --------------------------------------------------------------------- vendas
@@ -345,8 +329,8 @@ def _linha_de_venda(pedido: Order) -> VendaLinhaOut:
     )
 
 
-async def _vendas(
-    session: AsyncSession,
+def _vendas(
+    session: Session,
     situacao: OrderStatus | None,
     metodo: PaymentMethod | None,
     busca: str,
@@ -379,7 +363,7 @@ async def _vendas(
             )
         )
 
-    pedidos = list((await session.scalars(consulta.limit(limite))).unique().all())
+    pedidos = list((session.scalars(consulta.limit(limite))).unique().all())
     if metodo is not None:
         # O filtro de forma de pagamento acontece em Python porque a resposta
         # depende de *qual* cobrança vale (ver `_forma_de_pagamento`), e isso
@@ -388,25 +372,22 @@ async def _vendas(
     return pedidos
 
 
-@router.get("/vendas", response_model=list[VendaLinhaOut], summary="A tabela de vendas")
-async def ver_vendas(
-    session: SessionDep,
-    situacao: Annotated[OrderStatus | None, Query()] = None,
-    metodo: Annotated[PaymentMethod | None, Query()] = None,
-    busca: Annotated[str, Query(description="Cliente, e-mail ou número do pedido")] = "",
-    de: DeDep = None,
-    ate: AteDep = None,
-    limite: Annotated[int, Query(ge=1, le=500)] = 100,
-) -> list[VendaLinhaOut]:
-    pedidos = await _vendas(session, situacao, metodo, busca, de, ate, limite)
-    return [_linha_de_venda(p) for p in pedidos]
+@bp.get("/vendas")
+def ver_vendas() -> Response:
+    """A tabela de vendas. `busca`: cliente, e-mail ou número do pedido."""
+    situacao = param("situacao", OrderStatus | None, None)
+    metodo = param("metodo", PaymentMethod | None, None)
+    busca = param("busca", str, "")
+    de, ate = _datas()
+    limite = param("limite", int, 100, ge=1, le=500)
+    pedidos = _vendas(db.session, situacao, metodo, busca, de, ate, limite)
+    return json([_linha_de_venda(p) for p in pedidos])
 
 
-@router.get(
-    "/vendas/{numero}", response_model=VendaDetalheOut, summary="O pedido inteiro"
-)
-async def ver_venda(numero: str, session: SessionDep) -> VendaDetalheOut:
-    pedido = await session.scalar(
+@bp.get("/vendas/<numero>")
+def ver_venda(numero: str) -> Response:
+    """O pedido inteiro."""
+    pedido = db.session.scalar(
         select(Order)
         .where(Order.number == numero)
         .options(
@@ -416,7 +397,7 @@ async def ver_venda(numero: str, session: SessionDep) -> VendaDetalheOut:
         )
     )
     if pedido is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"pedido {numero} não existe")
+        raise ErroHttp(404, f"pedido {numero} não existe")
 
     endereco: EnderecoOut | None = None
     if pedido.street:
@@ -445,7 +426,7 @@ async def ver_venda(numero: str, session: SessionDep) -> VendaDetalheOut:
     # a loja não concede nenhum. Quando conceder, a conta já está no lugar.
     desconto = pedido.subtotal_cents + pedido.shipping_cents - pedido.total_cents
 
-    return VendaDetalheOut(
+    return json(VendaDetalheOut(
         numero=pedido.number,
         situacao=pedido.status,
         cliente=pedido.payer_name,
@@ -483,13 +464,13 @@ async def ver_venda(numero: str, session: SessionDep) -> VendaDetalheOut:
         ],
         codigo_de_rastreio=pedido.shipment.code if pedido.shipment else None,
         comprovante_em=pedido.receipt_sent_at,
-    )
+    ))
 
 
 # ------------------------------------------------------------------- clientes
 
 
-async def _clientes(session: AsyncSession, busca: str) -> list[analytics.ClienteAgregado]:
+def _clientes(session: Session, busca: str) -> list[analytics.ClienteAgregado]:
     """Junta contas e compradores de convidado pela mesma chave: o e-mail.
 
     A loja vende para os dois, então o painel precisa dos dois. Mostrar só
@@ -498,7 +479,7 @@ async def _clientes(session: AsyncSession, busca: str) -> list[analytics.Cliente
     """
     por_email: dict[str, analytics.ClienteAgregado] = {}
 
-    for conta in (await session.scalars(select(User).order_by(User.created_at))).all():
+    for conta in (session.scalars(select(User).order_by(User.created_at))).all():
         por_email[conta.email] = analytics.ClienteAgregado(
             email=conta.email,
             nome=conta.name,
@@ -507,7 +488,7 @@ async def _clientes(session: AsyncSession, busca: str) -> list[analytics.Cliente
         )
 
     pedidos = (
-        await session.scalars(
+        session.scalars(
             select(Order).options(selectinload(Order.items)).order_by(Order.created_at)
         )
     ).all()
@@ -554,47 +535,46 @@ def _linha_de_cliente(cliente: analytics.ClienteAgregado) -> ClienteLinhaOut:
     )
 
 
-@router.get("/clientes", response_model=list[ClienteLinhaOut], summary="Quem comprou")
-async def ver_clientes(
-    session: SessionDep,
-    busca: Annotated[str, Query(description="Nome ou e-mail")] = "",
-    limite: Annotated[int, Query(ge=1, le=500)] = 100,
-) -> list[ClienteLinhaOut]:
-    return [_linha_de_cliente(c) for c in (await _clientes(session, busca))[:limite]]
+@bp.get("/clientes")
+def ver_clientes() -> Response:
+    """Quem comprou. `busca`: nome ou e-mail."""
+    busca = param("busca", str, "")
+    limite = param("limite", int, 100, ge=1, le=500)
+    return json([_linha_de_cliente(c) for c in _clientes(db.session, busca)[:limite]])
 
 
-@router.get(
-    "/clientes/{email}", response_model=ClienteDetalheOut, summary="Um cliente e o histórico"
-)
-async def ver_cliente(email: str, session: SessionDep) -> ClienteDetalheOut:
+@bp.get("/clientes/<email>")
+def ver_cliente(email: str) -> Response:
+    """Um cliente e o histórico."""
+    session = db.session
     alvo = email.strip().lower()
-    for cliente in await _clientes(session, ""):
+    for cliente in _clientes(session, ""):
         if cliente.email == alvo:
             base = _linha_de_cliente(cliente)
-            conta = await session.scalar(select(User).where(User.email == alvo))
-            placar = (await placar_da_conta(session, conta.id))[0] if conta else None
-            return ClienteDetalheOut(
+            conta = session.scalar(select(User).where(User.email == alvo))
+            placar = (placar_da_conta(session, conta.id))[0] if conta else None
+            return json(ClienteDetalheOut(
                 **base.model_dump(),
                 nivel=placar.nivel.nome if placar else None,
                 pontos=placar.pontos if placar else None,
                 # Do mais recente para o mais antigo: o histórico se lê de
                 # trás para frente.
                 historico=[_linha_de_venda(p) for p in reversed(cliente.historico)],
-            )
-    raise HTTPException(status.HTTP_404_NOT_FOUND, "não há cliente com este e-mail")
+            ))
+    raise ErroHttp(404, "não há cliente com este e-mail")
 
 
 # ------------------------------------------------------------------- produtos
 
 
-@router.get("/produtos", response_model=list[ProdutoAdminOut], summary="O catálogo para a operação")
-async def ver_produtos(
-    session: SessionDep,
-    settings: SettingsDep,
-    busca: Annotated[str, Query(description="Nome ou slug")] = "",
-    situacao: Annotated[str, Query(description="todos · ativos · inativos")] = "todos",
-    limite: Annotated[int, Query(ge=1, le=500)] = 200,
-) -> list[ProdutoAdminOut]:
+@bp.get("/produtos")
+def ver_produtos() -> Response:
+    """O catálogo para a operação. `busca`: nome ou slug;
+    `situacao`: todos · ativos · inativos."""
+    busca = param("busca", str, "")
+    situacao = param("situacao", str, "todos")
+    limite = param("limite", int, 200, ge=1, le=500)
+    session = db.session
     consulta = (
         select(Product)
         .options(
@@ -616,8 +596,8 @@ async def ver_produtos(
             or_(func.lower(Product.name).like(alvo), func.lower(Product.slug).like(alvo))
         )
 
-    produtos = (await session.scalars(consulta.limit(limite))).unique().all()
-    vendidos = await analytics.vendidos_por_sku(session)
+    produtos = (session.scalars(consulta.limit(limite))).unique().all()
+    vendidos = analytics.vendidos_por_sku(session)
 
     saida: list[ProdutoAdminOut] = []
     for produto in produtos:
@@ -648,21 +628,12 @@ async def ver_produtos(
                 atualizado_em=produto.updated_at,
             )
         )
-    return saida
+    return json(saida)
 
 
-@router.put(
-    "/produtos/{slug}",
-    response_model=ProdutoAdminOut,
-    summary="Altera preço, promoção, texto ou situação",
-)
-async def editar_produto(
-    slug: str,
-    patch: ProdutoPatchIn,
-    session: SessionDep,
-    settings: SettingsDep,
-) -> ProdutoAdminOut:
-    """Grava na tabela da loja — não numa cópia.
+@bp.put("/produtos/<slug>")
+def editar_produto(slug: str) -> Response:
+    """Altera preço, promoção, texto ou situação. Grava na tabela da loja — não numa cópia.
 
     O efeito aparece na vitrine na requisição seguinte, pelo mesmo
     `Variant.price` que o checkout usa para cobrar. Não há sincronização
@@ -674,7 +645,9 @@ async def editar_produto(
     decisão, e misturá-la com o preço do produto esconderia qual das duas
     está valendo).
     """
-    produto = await session.scalar(
+    patch = corpo(ProdutoPatchIn)
+    session = db.session
+    produto = session.scalar(
         select(Product)
         .where(Product.slug == slug)
         .options(
@@ -684,7 +657,7 @@ async def editar_produto(
         .execution_options(populate_existing=True)
     )
     if produto is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"produto {slug} não existe")
+        raise ErroHttp(404, f"produto {slug} não existe")
 
     if patch.nome is not None:
         produto.name = patch.nome.strip()
@@ -706,19 +679,16 @@ async def editar_produto(
         produto.promo_price_cents is not None
         and produto.promo_price_cents >= produto.base_price_cents
     ):
-        await session.rollback()
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "o preço promocional precisa ser menor que o preço de tabela",
-        )
+        session.rollback()
+        raise ErroHttp(422, "o preço promocional precisa ser menor que o preço de tabela")
 
     produto.updated_at = datetime.now(UTC)
-    await session.commit()
-    await session.refresh(produto)
+    session.commit()
+    session.refresh(produto)
 
-    vendidos = await analytics.vendidos_por_sku(session)
+    vendidos = analytics.vendidos_por_sku(session)
     ativas = [v for v in produto.variants if v.active]
-    return ProdutoAdminOut(
+    return json(ProdutoAdminOut(
         slug=produto.slug,
         nome=produto.name,
         descricao=produto.description,
@@ -738,25 +708,15 @@ async def editar_produto(
         ativo=produto.active,
         criado_em=produto.created_at,
         atualizado_em=produto.updated_at,
-    )
+    ))
 
 
 # -------------------------------------------------------------------- ledger
 
 
-@router.post(
-    "/variantes/{sku}/movimento",
-    response_model=EstoqueItemOut,
-    status_code=status.HTTP_201_CREATED,
-    summary="Lança entrada ou ajuste de estoque",
-)
-async def lancar_movimento(
-    sku: str,
-    movimento: MovimentoIn,
-    session: SessionDep,
-    settings: SettingsDep,
-) -> EstoqueItemOut:
-    """Acrescenta um lançamento. Nunca corrige o saldo por UPDATE.
+@bp.post("/variantes/<sku>/movimento")
+def lancar_movimento(sku: str) -> Response:
+    """Lança entrada ou ajuste de estoque (201). Nunca corrige o saldo por UPDATE.
 
     O estoque desta loja é append-only desde a Fase 0, e o painel não é
     exceção — se fosse, a auditoria que o ledger existe para dar valeria até
@@ -766,45 +726,36 @@ async def lancar_movimento(
     pertencem ao checkout: lançá-los na mão soltaria peça reservada de um
     pedido vivo, ou baixaria estoque sem pedido nenhum do outro lado.
     """
+    movimento = corpo(MovimentoIn)
+    session = db.session
     permitidos = {StockEntryKind.INBOUND, StockEntryKind.ADJUSTMENT}
     try:
         tipo = StockEntryKind(movimento.tipo)
     except ValueError as erro:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            f"tipo de lançamento desconhecido: {movimento.tipo}",
-        ) from erro
+        raise ErroHttp(422, f"tipo de lançamento desconhecido: {movimento.tipo}") from erro
     if tipo not in permitidos:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            f"{tipo.value} é lançamento do checkout, não do painel",
-        )
+        raise ErroHttp(422, f"{tipo.value} é lançamento do checkout, não do painel")
 
-    variante = await session.scalar(
+    variante = session.scalar(
         select(Variant)
         .where(Variant.sku == sku)
         .options(selectinload(Variant.stock_entries), selectinload(Variant.product))
     )
     if variante is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"SKU {sku} não existe")
+        raise ErroHttp(404, f"SKU {sku} não existe")
 
     if movimento.quantidade == 0:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, "lançamento de quantidade zero não tem sentido"
-        )
+        raise ErroHttp(422, "lançamento de quantidade zero não tem sentido")
     if movimento.quantidade < 0 and tipo is not StockEntryKind.ADJUSTMENT:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, "recebimento com quantidade negativa"
-        )
+        raise ErroHttp(422, "recebimento com quantidade negativa")
 
     saldo_antes = compute_balance(variante.to_domain_entries())
     if saldo_antes.on_hand + movimento.quantidade < 0:
         # O domínio estouraria com `LedgerInconsistencyError` na próxima
         # leitura, e aí o estrago já estaria gravado. Barrar antes de gravar
         # transforma um ledger corrompido numa mensagem de erro.
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"o ajuste deixaria o estoque negativo: há {saldo_antes.on_hand} em mãos",
+        raise ErroHttp(
+            409, f"o ajuste deixaria o estoque negativo: há {saldo_antes.on_hand} em mãos"
         )
 
     session.add(
@@ -815,40 +766,34 @@ async def lancar_movimento(
             reference=movimento.motivo.strip() or "painel",
         )
     )
-    await session.commit()
+    session.commit()
 
-    return await _item_de_estoque(session, sku, settings.estoque_minimo_padrao)
+    item = _item_de_estoque(session, sku, get_settings().estoque_minimo_padrao)
+    return json(item, status=201)
 
 
-@router.put(
-    "/variantes/{sku}/minimo",
-    response_model=EstoqueItemOut,
-    summary="Define o estoque mínimo da variante",
-)
-async def definir_minimo(
-    sku: str,
-    corpo: MinimoIn,
-    session: SessionDep,
-    settings: SettingsDep,
-) -> EstoqueItemOut:
-    """`minimo: null` devolve a variante ao padrão da loja.
+@bp.put("/variantes/<sku>/minimo")
+def definir_minimo(sku: str) -> Response:
+    """Define o estoque mínimo da variante. `minimo: null` devolve a variante ao padrão da loja.
 
     Herdar e decidir são estados diferentes, e a tela mostra os dois de
     formas diferentes. Sem o nulo, "voltar ao padrão" viraria digitar o
     número do padrão à mão — e a variante passaria a carregar uma decisão que
     ninguém tomou, que deixa de acompanhar a política quando ela mudar.
     """
-    variante = await session.scalar(select(Variant).where(Variant.sku == sku))
+    dados = corpo(MinimoIn)
+    session = db.session
+    variante = session.scalar(select(Variant).where(Variant.sku == sku))
     if variante is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"SKU {sku} não existe")
+        raise ErroHttp(404, f"SKU {sku} não existe")
 
-    variante.min_stock = corpo.minimo
-    await session.commit()
-    return await _item_de_estoque(session, sku, settings.estoque_minimo_padrao)
+    variante.min_stock = dados.minimo
+    session.commit()
+    return json(_item_de_estoque(session, sku, get_settings().estoque_minimo_padrao))
 
 
-async def _item_de_estoque(
-    session: AsyncSession, sku: str, minimo_padrao: int
+def _item_de_estoque(
+    session: Session, sku: str, minimo_padrao: int
 ) -> EstoqueItemOut:
     """Relê a variante depois de escrever, para a tela receber o saldo novo.
 
@@ -856,17 +801,17 @@ async def _item_de_estoque(
     ledger acabou de ganhar uma linha. Devolver a conta feita antes do commit
     é como a tela passa a mostrar um número que o banco não confirma.
     """
-    estoque = await _estoque(session, minimo_padrao, "todos", sku, 500)
+    estoque = _estoque(session, minimo_padrao, "todos", sku, 500)
     for item in estoque.itens:
         if item.sku == sku:
             return item
-    raise HTTPException(status.HTTP_404_NOT_FOUND, f"SKU {sku} não existe")
+    raise ErroHttp(404, f"SKU {sku} não existe")
 
 
 # ----------------------------------------------------------------- relatórios
 
 
-def _csv(cabecalho: list[str], linhas: list[list[Any]], nome: str) -> StreamingResponse:
+def _csv(cabecalho: list[str], linhas: list[list[Any]], nome: str) -> Response:
     """CSV com BOM e ponto e vírgula, porque o destino é o Excel em pt-BR.
 
     Sem o BOM, o Excel lê UTF-8 como Latin-1 e "Esqui All-Mountain" vira
@@ -880,32 +825,27 @@ def _csv(cabecalho: list[str], linhas: list[list[Any]], nome: str) -> StreamingR
     escritor.writerows(linhas)
     dados = "﻿" + buffer.getvalue()
 
-    return StreamingResponse(
-        iter([dados]),
-        media_type="text/csv; charset=utf-8",
+    return Response(
+        dados,
+        content_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{nome}.csv"'},
     )
 
 
-@router.get("/relatorios/{tipo}.csv", summary="Exporta um relatório")
-async def exportar(
-    tipo: str,
-    session: SessionDep,
-    settings: SettingsDep,
-    faixa: FaixaDep = "30d",
-    de: DeDep = None,
-    ate: AteDep = None,
-) -> StreamingResponse:
-    """Os mesmos dados das telas, no formato que abre em planilha.
+@bp.get("/relatorios/<tipo>.csv")
+def exportar(tipo: str) -> Response:
+    """Exporta um relatório. Os mesmos dados das telas, no formato que abre em planilha.
 
     Sai do mesmo lugar que o gráfico: um relatório que consulta por outro
     caminho é um relatório que um dia discorda da tela, e aí não se sabe qual
     dos dois acreditar.
     """
-    periodo = _periodo(faixa, de, ate)
+    periodo = _periodo()
+    session = db.session
+    settings = get_settings()
 
     if tipo == "faturamento":
-        pontos = await analytics.serie(session, periodo)
+        pontos = analytics.serie(session, periodo)
         return _csv(
             ["periodo", "faturamento", "vendas"],
             [[p.rotulo, analytics.reais(p.faturamento_cents), p.vendas] for p in pontos],
@@ -913,7 +853,7 @@ async def exportar(
         )
 
     if tipo == "vendas":
-        pedidos = await _vendas(
+        pedidos = _vendas(
             session, None, None, "", periodo.inicio.date(), periodo.fim.date(), 500
         )
         return _csv(
@@ -939,7 +879,7 @@ async def exportar(
         )
 
     if tipo == "mais-vendidos":
-        linhas = await analytics.mais_vendidos(session, periodo, 100)
+        linhas = analytics.mais_vendidos(session, periodo, 100)
         return _csv(
             ["produto", "pecas", "faturamento"],
             [[x.rotulo, x.quantidade, analytics.reais(x.faturamento_cents)] for x in linhas],
@@ -947,7 +887,7 @@ async def exportar(
         )
 
     if tipo == "estoque":
-        estoque = await _estoque(session, settings.estoque_minimo_padrao, "todos", "", 500)
+        estoque = _estoque(session, settings.estoque_minimo_padrao, "todos", "", 500)
         return _csv(
             [
                 "sku", "produto", "categoria", "medida", "cor",
@@ -964,7 +904,7 @@ async def exportar(
         )
 
     if tipo == "clientes":
-        clientes = await _clientes(session, "")
+        clientes = _clientes(session, "")
         return _csv(
             ["nome", "email", "conta", "pedidos", "total_gasto", "ultima_compra", "cadastro"],
             [
@@ -983,11 +923,11 @@ async def exportar(
         )
 
     if tipo == "categorias":
-        linhas = await analytics.por_categoria(session, periodo, 100)
+        linhas = analytics.por_categoria(session, periodo, 100)
         return _csv(
             ["categoria", "pecas", "faturamento"],
             [[x.rotulo, x.quantidade, analytics.reais(x.faturamento_cents)] for x in linhas],
             "categorias",
         )
 
-    raise HTTPException(status.HTTP_404_NOT_FOUND, f"relatório desconhecido: {tipo}")
+    raise ErroHttp(404, f"relatório desconhecido: {tipo}")

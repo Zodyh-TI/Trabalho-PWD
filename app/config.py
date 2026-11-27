@@ -14,7 +14,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 #: servidor recusa subir dizendo que ele "nunca foi migrado".
 RAIZ = Path(__file__).resolve().parent.parent
 
-_PREFIXO_SQLITE = "sqlite+aiosqlite:///"
+_PREFIXO_SQLITE = "sqlite:///"
 
 
 class Settings(BaseSettings):
@@ -22,6 +22,9 @@ class Settings(BaseSettings):
 
     app_name: str = "DROP"
     debug: bool = True
+    #: Ligado em produção (PythonAnywhere): confia no X-Forwarded-For do
+    #: proxy da hospedagem para saber o IP real de quem chama.
+    atras_de_proxy: bool = False
     database_url: str = f"{_PREFIXO_SQLITE}{(RAIZ / 'drop.db').as_posix()}"
 
     # ------------------------------------------------------------- e-mail
@@ -122,11 +125,14 @@ class Settings(BaseSettings):
     @field_validator("database_url")
     @classmethod
     def _sqlite_absoluto(cls, valor: str) -> str:
-        """`sqlite+aiosqlite:///./drop.db` vira caminho absoluto na raiz.
+        """`sqlite:///./drop.db` vira caminho absoluto na raiz.
 
         Quatro barras (`////home/...`) já é absoluto e passa intacto, assim
-        como qualquer banco que não seja SQLite.
+        como qualquer banco que não seja SQLite. O prefixo antigo, da época
+        do driver assíncrono (`sqlite+aiosqlite://`), é aceito e convertido:
+        um `.env` velho não derruba o servidor.
         """
+        valor = valor.replace("sqlite+aiosqlite://", "sqlite://", 1)
         if not valor.startswith(_PREFIXO_SQLITE):
             return valor
         caminho = valor.removeprefix(_PREFIXO_SQLITE)

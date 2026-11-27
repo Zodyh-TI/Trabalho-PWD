@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.domain.address import Endereco, EnderecoInvalidoError
@@ -99,8 +99,8 @@ def montar_comprovante(pedido: Order, settings: Settings) -> Comprovante | None:
     )
 
 
-async def enviar_comprovante(
-    session: AsyncSession,
+def enviar_comprovante(
+    session: Session,
     pedido: Order,
     sender: EmailSender,
     settings: Settings,
@@ -118,7 +118,7 @@ async def enviar_comprovante(
         return False
 
     try:
-        entrega = await sender.enviar(montar_mensagem(comprovante))
+        entrega = sender.enviar(montar_mensagem(comprovante))
     except EmailError as erro:
         log.error("comprovante do pedido %s não saiu: %s", pedido.number, erro)
         return False
@@ -130,7 +130,7 @@ async def enviar_comprovante(
     # trocaria "pode enviar duas vezes" por "pode nunca enviar", e a segunda
     # é pior: o cliente fica sem comprovante e o sistema acha que mandou.
     pedido.receipt_sent_at = datetime.now(UTC)
-    await session.commit()
+    session.commit()
 
     log.info(
         "comprovante do pedido %s enviado por %s (id %s)",

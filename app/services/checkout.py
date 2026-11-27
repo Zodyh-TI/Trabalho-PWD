@@ -19,7 +19,7 @@ from secrets import token_hex
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 from sqlalchemy.orm import selectinload
 
 from app.domain.address import Endereco
@@ -122,13 +122,13 @@ def _numero_de_pedido() -> str:
     return f"DRP-{datetime.now(UTC):%y%m}-{token_hex(3).upper()}"
 
 
-async def _saldo_da_variante(session: AsyncSession, variant: Variant) -> int:
+def _saldo_da_variante(session: Session, variant: Variant) -> int:
     entradas = variant.to_domain_entries()
     return compute_balance(entradas).available
 
 
-async def criar_pedido(
-    session: AsyncSession,
+def criar_pedido(
+    session: Session,
     dados: DadosDoPedido,
     idempotency_key: str,
     usuario_id: int | None = None,
@@ -148,7 +148,7 @@ async def criar_pedido(
     if not dados.itens:
         raise CheckoutError("carrinho vazio")
 
-    existente = await _por_chave(session, idempotency_key)
+    existente = _por_chave(session, idempotency_key)
     if existente is not None:
         # A chave é global na tabela. Sem esta conferência, quem reusasse a
         # chave de outra pessoa receberia o pedido dela de volta — um IDOR
@@ -165,11 +165,10 @@ async def criar_pedido(
     # que sobra é o lock de escrita da transação — mais grosso, mesmo efeito
     # para uma peça só. O código já está escrito para o banco de produção.
     skus = [i.sku for i in dados.itens]
-    resultado = await session.execute(
-        # `selectinload` do produto não é otimização: `Variant.price` cai no
-        # preço-base do produto quando a variante não tem preço próprio, e
-        # `OrderItem.name` copia o nome dele. Sem carregar aqui, o acesso
-        # dispara lazy load dentro do contexto async e estoura MissingGreenlet.
+    resultado = session.execute(
+        # `selectinload` do produto: `Variant.price` cai no preço-base do
+        # produto quando a variante não tem preço próprio, e `OrderItem.name`
+        # copia o nome dele. Carregar junto evita uma consulta por item.
         select(Variant)
         .where(Variant.sku.in_(skus))
         .options(selectinload(Variant.product))
@@ -207,7 +206,7 @@ async def criar_pedido(
         if not variante.active:
             raise CheckoutError(f"{item.sku} não está mais à venda")
 
-        disponivel = await _saldo_da_variante(session, variante)
+        disponivel = _saldo_da_variante(session, variante)
         if disponivel < item.quantidade:
             raise InsufficientStockError(item.sku, item.quantidade, disponivel)
 
@@ -233,7 +232,7 @@ async def criar_pedido(
     pedido.total_cents = pedido.subtotal_cents + pedido.shipping_cents
 
     session.add(pedido)
-    await session.flush()
+    session.flush()
 
     for item in dados.itens:
         session.add(
@@ -246,38 +245,38 @@ async def criar_pedido(
         )
 
     try:
-        await session.commit()
+        session.commit()
     except IntegrityError:
         # Corrida na mesma chave: o outro request ganhou o UNIQUE. Devolve o
         # pedido dele, que é exatamente o que o cliente espera de um duplo
         # clique — um pedido, não um erro.
-        await session.rollback()
-        vencedor = await _por_chave(session, idempotency_key)
+        session.rollback()
+        vencedor = _por_chave(session, idempotency_key)
         if vencedor is None:
             raise
         return vencedor, False
 
-    await session.refresh(pedido)
+    session.refresh(pedido)
     return pedido, True
 
 
-async def _por_chave(session: AsyncSession, chave: str) -> Order | None:
-    resultado = await session.execute(
+def _por_chave(session: Session, chave: str) -> Order | None:
+    resultado = session.execute(
         select(Order).where(Order.idempotency_key == chave)
     )
     return resultado.scalars().unique().one_or_none()
 
 
-async def buscar_pedido(session: AsyncSession, numero: str) -> Order | None:
-    resultado = await session.execute(select(Order).where(Order.number == numero))
+def buscar_pedido(session: Session, numero: str) -> Order | None:
+    resultado = session.execute(select(Order).where(Order.number == numero))
     return resultado.scalars().unique().one_or_none()
 
 
 # ----------------------------------------------------------------- cobrança
 
 
-async def abrir_cobranca(
-    session: AsyncSession,
+def abrir_cobranca(
+    session: Session,
     pedido: Order,
     metodo: PaymentMethod,
     gateway: PaymentGateway,
@@ -317,14 +316,14 @@ async def abrir_cobranca(
     session.add(cobranca)
 
     if resultado.status is PaymentStatus.APPROVED:
-        await _aprovar(session, pedido)
+        _aprovar(session, pedido)
 
-    await session.commit()
-    await session.refresh(cobranca)
+    session.commit()
+    session.refresh(cobranca)
     return cobranca
 
 
-async def _aprovar(session: AsyncSession, pedido: Order) -> None:
+def _aprovar(session: Session, pedido: Order) -> None:
     """Pagamento entrou: pedido vira PAID, a reserva vira saída e a remessa
     começa a andar.
 
@@ -346,7 +345,7 @@ async def _aprovar(session: AsyncSession, pedido: Order) -> None:
             )
         )
 
-    await _abrir_remessa(session, pedido)
+    _abrir_remessa(session, pedido)
 
 
 def _codigo_de_rastreio() -> str:
@@ -360,7 +359,7 @@ def _codigo_de_rastreio() -> str:
     return f"DR{secrets.randbelow(10**9):09d}CH"
 
 
-async def _abrir_remessa(session: AsyncSession, pedido: Order) -> None:
+def _abrir_remessa(session: Session, pedido: Order) -> None:
     """Cria a remessa do pedido pago. Idempotente por construção: o UNIQUE
     em `order_id` recusaria a segunda, mas a checagem evita chegar lá."""
     if pedido.shipment is not None:
@@ -388,7 +387,7 @@ async def _abrir_remessa(session: AsyncSession, pedido: Order) -> None:
     )
 
 
-async def _liberar(session: AsyncSession, pedido: Order, destino: OrderStatus) -> None:
+def _liberar(session: Session, pedido: Order, destino: OrderStatus) -> None:
     """Pedido morreu: a peça volta para a vitrine.
 
     Só solta quando o pedido ainda segurava reserva. Soltar duas vezes
@@ -425,8 +424,8 @@ class ResultadoDoEvento:
     motivo: str
 
 
-async def aplicar_evento(
-    session: AsyncSession,
+def aplicar_evento(
+    session: Session,
     evento: PaymentEvent,
     provider: str,
 ) -> ResultadoDoEvento:
@@ -445,12 +444,12 @@ async def aplicar_evento(
         )
     )
     try:
-        await session.flush()
+        session.flush()
     except IntegrityError:
-        await session.rollback()
+        session.rollback()
         return ResultadoDoEvento(False, None, "evento já processado")
 
-    resultado = await session.execute(
+    resultado = session.execute(
         select(PaymentRow).where(
             PaymentRow.provider == provider,
             PaymentRow.provider_id == evento.provider_id,
@@ -458,30 +457,30 @@ async def aplicar_evento(
     )
     cobranca = resultado.scalars().unique().one_or_none()
     if cobranca is None:
-        await session.commit()
+        session.commit()
         return ResultadoDoEvento(False, None, "cobrança desconhecida")
 
     cobranca.status = evento.status
     if evento.message:
         cobranca.message = evento.message
 
-    pedido = await session.get(Order, cobranca.order_id)
+    pedido = session.get(Order, cobranca.order_id)
     if pedido is None:
-        await session.commit()
+        session.commit()
         return ResultadoDoEvento(False, None, "pedido desconhecido")
 
     # Evento que chega para pedido que já saiu de PENDING não é erro: é
     # corrida normal entre o retorno síncrono e o webhook. Registra e sai.
     if pedido.status is not OrderStatus.PENDING:
-        await session.commit()
+        session.commit()
         return ResultadoDoEvento(False, pedido, f"pedido já está {pedido.status}")
 
     match evento.status:
         case PaymentStatus.APPROVED:
-            await _aprovar(session, pedido)
+            _aprovar(session, pedido)
             motivo = "pagamento aprovado"
         case PaymentStatus.EXPIRED:
-            await _liberar(session, pedido, OrderStatus.EXPIRED)
+            _liberar(session, pedido, OrderStatus.EXPIRED)
             motivo = "cobrança expirada, estoque liberado"
         case PaymentStatus.DECLINED:
             # Recusa não mata o pedido: o cliente tenta outro cartão, e a
@@ -490,11 +489,11 @@ async def aplicar_evento(
         case _:
             motivo = f"status {evento.status} registrado"
 
-    await session.commit()
+    session.commit()
     return ResultadoDoEvento(True, pedido, motivo)
 
 
-async def expirar_vencidos(session: AsyncSession, agora: datetime | None = None) -> int:
+def expirar_vencidos(session: Session, agora: datetime | None = None) -> int:
     """Solta a reserva dos pedidos cujo prazo passou.
 
     Em produção isto é um job. Aqui roda a cada consulta de pedido, que é o
@@ -502,7 +501,7 @@ async def expirar_vencidos(session: AsyncSession, agora: datetime | None = None)
     ver a peça voltar para a vitrine sem esperar um agendador.
     """
     limite = agora or datetime.now(UTC)
-    resultado = await session.execute(
+    resultado = session.execute(
         select(Order).where(
             Order.status == OrderStatus.PENDING,
             Order.reserved_until.is_not(None),
@@ -511,9 +510,9 @@ async def expirar_vencidos(session: AsyncSession, agora: datetime | None = None)
     )
     vencidos = list(resultado.scalars().unique().all())
     for pedido in vencidos:
-        await _liberar(session, pedido, OrderStatus.EXPIRED)
+        _liberar(session, pedido, OrderStatus.EXPIRED)
     if vencidos:
-        await session.commit()
+        session.commit()
     return len(vencidos)
 
 

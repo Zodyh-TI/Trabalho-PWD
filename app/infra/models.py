@@ -34,7 +34,7 @@ from app.domain.orders import LinhaDoPedido, OrderStatus
 from app.domain.payments import PaymentMethod, PaymentStatus
 from app.domain.stock import StockEntry, StockEntryKind
 from app.domain.tracking import Ponto
-from app.infra.db import Base
+from app.infra.db import db
 
 
 def _utcnow() -> datetime:
@@ -93,7 +93,7 @@ def _enum(tipo: type[StrEnum], tamanho: int) -> Enum:
     )
 
 
-class Family(Base):
+class Family(db.Model):
     """A família de esportes: o que a loja chama de aba.
 
     Existe porque "Esportes Radicais" e "Esportes Luxuosos" não vendem para a
@@ -127,7 +127,7 @@ class Family(Base):
     )
 
 
-class Modality(Base):
+class Modality(db.Model):
     """O esporte: surf, motocross, alpinismo, skate, paraquedismo.
 
     É a unidade de navegação da loja — cada modalidade tem página própria. Os
@@ -171,7 +171,7 @@ class Modality(Base):
     )
 
 
-class Product(Base):
+class Product(db.Model):
     """O item como o cliente pensa nele: 'Esqui All-Mountain'."""
 
     __tablename__ = "products"
@@ -263,7 +263,7 @@ class Product(Base):
         ]
 
 
-class Variant(Base):
+class Variant(db.Model):
     """O item como o estoque pensa nele: 'Esqui All-Mountain / Grafite / 172'.
 
     É aqui que mora o SKU e é aqui que se conta estoque — nunca no Product.
@@ -315,7 +315,7 @@ class Variant(Base):
         ]
 
 
-class StockEntryRow(Base):
+class StockEntryRow(db.Model):
     """Lançamento de estoque. Append-only: nunca sofre UPDATE nem DELETE."""
 
     __tablename__ = "stock_entries"
@@ -332,7 +332,7 @@ class StockEntryRow(Base):
     variant: Mapped[Variant] = relationship(back_populates="stock_entries")
 
 
-class Order(Base):
+class Order(db.Model):
     """O pedido.
 
     `number` é o que o cliente vê e o que vai no suporte; `id` é chave
@@ -442,7 +442,7 @@ class Order(Base):
         ]
 
 
-class Shipment(Base):
+class Shipment(db.Model):
     """A remessa: o trajeto de Zurique até a porta.
 
     Nasce quando o pedido é pago — não antes. Encomenda de pedido que nunca
@@ -487,7 +487,7 @@ class Shipment(Base):
         )
 
 
-class OrderItem(Base):
+class OrderItem(db.Model):
     """A linha do pedido, com nome e preço **copiados** da variante.
 
     Não é desnormalização por preguiça: é congelamento. O catálogo muda de
@@ -515,7 +515,7 @@ class OrderItem(Base):
     order: Mapped[Order] = relationship(back_populates="items")
 
 
-class PaymentRow(Base):
+class PaymentRow(db.Model):
     """A cobrança aberta no gateway.
 
     Um pedido pode ter várias: Pix que venceu e cartão depois é o caso comum.
@@ -544,7 +544,7 @@ class PaymentRow(Base):
     order: Mapped[Order] = relationship(back_populates="payments")
 
 
-class ProcessedEvent(Base):
+class ProcessedEvent(db.Model):
     """Evento de webhook já processado.
 
     A tabela inteira existe por causa de uma linha: o UNIQUE em `event_id`.
@@ -563,7 +563,7 @@ class ProcessedEvent(Base):
     processed_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_utcnow)
 
 
-class ProductImageRow(Base):
+class ProductImageRow(db.Model):
     """Foto do produto.
 
     `kind` é o que separa a capa da galeria: a vitrine só quer FLAT, a página do
@@ -586,7 +586,7 @@ class ProductImageRow(Base):
     product: Mapped[Product] = relationship(back_populates="images")
 
 
-class User(Base):
+class User(db.Model):
     """A conta.
 
     Guarda o mínimo que a loja precisa para saber com quem fala: nome,
@@ -625,7 +625,7 @@ class User(Base):
     )
 
 
-class RefreshTokenRow(Base):
+class RefreshTokenRow(db.Model):
     """Um refresh token emitido, e o que aconteceu com ele.
 
     O token em si **não** é guardado — só o `jti`. Guardar o token seria
@@ -666,7 +666,7 @@ class RefreshTokenRow(Base):
     user: Mapped[User] = relationship(back_populates="refresh_tokens")
 
 
-class AddressRow(Base):
+class AddressRow(db.Model):
     """Endereço salvo na conta ("Meus endereços").
 
     Não substitui o endereço gravado no pedido: o pedido copia os campos no
@@ -696,7 +696,7 @@ class AddressRow(Base):
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_utcnow)
 
 
-class FavoriteRow(Base):
+class FavoriteRow(db.Model):
     """Produto favoritado por uma conta. Um par (conta, produto) só."""
 
     __tablename__ = "favorites"

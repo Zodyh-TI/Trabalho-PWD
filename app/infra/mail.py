@@ -72,7 +72,7 @@ class ArquivoSender:
         self.pasta = pasta
         self.remetente = remetente
 
-    async def enviar(self, mensagem: Mensagem) -> Entrega:
+    def enviar(self, mensagem: Mensagem) -> Entrega:
         self.pasta.mkdir(parents=True, exist_ok=True)
         marca = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
         identificador = f"{marca}-{uuid.uuid4().hex[:6]}"
@@ -89,7 +89,7 @@ class MemoriaSender:
     def __init__(self) -> None:
         self.enviadas: list[Mensagem] = []
 
-    async def enviar(self, mensagem: Mensagem) -> Entrega:
+    def enviar(self, mensagem: Mensagem) -> Entrega:
         self.enviadas.append(mensagem)
         return Entrega(id=f"mem-{len(self.enviadas)}", provedor=self.provedor)
 
@@ -132,10 +132,10 @@ class ResendSender:
             ]
         return corpo
 
-    async def enviar(self, mensagem: Mensagem) -> Entrega:
-        async with httpx.AsyncClient(timeout=self.timeout) as cliente:
+    def enviar(self, mensagem: Mensagem) -> Entrega:
+        with httpx.Client(timeout=self.timeout) as cliente:
             try:
-                resposta = await cliente.post(
+                resposta = cliente.post(
                     self.URL,
                     json=self._corpo(mensagem),
                     headers={"Authorization": f"Bearer {self._api_key}"},

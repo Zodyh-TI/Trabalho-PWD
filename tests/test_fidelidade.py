@@ -48,5 +48,5 @@ def test_topo_nao_tem_proximo_nivel() -> None:
     assert calcular(_h(totais_pagos_cents=(20_000_000,))).progresso == 1.0
 
 
-async def test_clube_exige_login(cliente) -> None:  # type: ignore[no-untyped-def]
-    assert (await cliente.get("/api/me/clube")).status_code == 401
+def test_clube_exige_login(cliente) -> None:  # type: ignore[no-untyped-def]
+    assert (cliente.get("/api/me/clube")).status_code == 401

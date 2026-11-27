@@ -7,18 +7,14 @@
     GET  /api/auth/me          quem sou eu
     GET  /api/auth/me/orders   meus pedidos
 
-**Onde cada token viaja, que é a decisão de desenho desta fase.** O access
-sai no corpo da resposta e o front o guarda em memória; o refresh sai em
-cookie `HttpOnly` e o JavaScript nunca o vê.
-
-A escolha é sobre quais ataques cada um aceita:
+**Onde cada token viaja.** O access sai no corpo da resposta e o front o
+guarda em memória; o refresh sai em cookie `HttpOnly` e o JavaScript nunca o
+vê.
 
 - *access em cookie* pegaria carona automática em toda requisição para a
-  origem — que é a definição de CSRF, e obrigaria a inventar token
-  anti-CSRF para resolver um problema que não precisava existir;
+  origem — a definição de CSRF;
 - *refresh no `localStorage`* seria legível por qualquer script injetado.
-  Toda loja tem um XSS um dia; quando tiver, o que vaza é o token de quinze
-  minutos e não a chave de trinta dias.
+  Num XSS, o que vaza é o token de quinze minutos, não a chave de trinta dias.
 
 O cookie ainda leva `Path=/api/auth`: ele não tem o que fazer no resto da
 API, e o que não viaja não vaza em log de proxy.
@@ -27,28 +23,14 @@ API, e o que não viaja não vaza em log de proxy.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated
 
-from fastapi import APIRouter, Cookie, HTTPException, Request, Response, status
+from flask import Blueprint, Response, request
 from sqlalchemy import func, select
 
-from app.api.deps import (
-    CofreDep,
-    FreioDep,
-    HasherDep,
-    SessionDep,
-    SettingsDep,
-    UsuarioDep,
-    ValidadeDep,
-)
-from app.api.schemas import (
-    CadastroIn,
-    LoginIn,
-    PedidoResumoOut,
-    SessaoOut,
-    UsuarioOut,
-)
-from app.config import Settings
+from app.api.deps import get_cofre, get_freio, get_hasher, get_validade, usuario_atual
+from app.api.http import ErroHttp, corpo, json
+from app.api.schemas import CadastroIn, LoginIn, PedidoResumoOut, SessaoOut, UsuarioOut
+from app.config import Settings, get_settings
 from app.domain.identity import (
     EmailInvalidoError,
     SenhaFracaError,
@@ -56,10 +38,12 @@ from app.domain.identity import (
     normalizar_email,
 )
 from app.domain.money import Money
+from app.infra.db import db
 from app.infra.models import Order, OrderItem, User
+from app.infra.tentativas import RegistroDeTentativas
 from app.services import identity as servico
 
-router = APIRouter(prefix="/api/auth", tags=["identidade"])
+bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
 #: O nome do cookie do refresh.
 COOKIE_REFRESH = "drop_refresh"
@@ -75,55 +59,24 @@ def _gravar_cookie(resposta: Response, refresh: str, settings: Settings) -> None
         max_age=settings.refresh_ttl_days * 24 * 3600,
         path=COOKIE_PATH,
         httponly=True,
-        # `Strict` e não `Lax`: o refresh só é usado por `fetch` da própria
-        # origem, e `fetch` mesmo-site manda o cookie nos dois modos. `Lax`
-        # existe para sobreviver a navegação vinda de fora — clicar num link
-        # de outro site e chegar logado — e essa é justamente a carona que
-        # não queremos dar a uma credencial de trinta dias.
-        samesite="strict",
-        # Desligado no padrão porque desenvolvimento é `http://127.0.0.1`, e
-        # um cookie `Secure` ali não é gravado: o login pareceria quebrado
-        # sem erro nenhum na tela. Ligar junto com o HTTPS.
+        # `Strict`: o refresh só é usado por `fetch` da própria origem. `Lax`
+        # deixaria a credencial de trinta dias viajar em navegação vinda de fora.
+        samesite="Strict",
+        # Desligado no padrão porque desenvolvimento é `http://127.0.0.1`, e um
+        # cookie `Secure` ali não é gravado. Ligar junto com o HTTPS.
         secure=settings.cookie_secure,
     )
-
-
-def _cabecalho_que_apaga_o_cookie(settings: Settings) -> dict[str, str]:
-    """O `Set-Cookie` de remoção, pronto para ir junto de um 401.
-
-    Existe porque `HTTPException` **descarta** o `Response` injetado no
-    endpoint: quem lança a exceção produz outra resposta, e o cookie apagado
-    ali não chega ao navegador. O defeito é mudo — o cliente continua com um
-    refresh morto no bolso e tenta renovar a cada abertura de página, para
-    sempre. Então o cabeçalho é montado num molde e viaja dentro da própria
-    exceção.
-    """
-    molde = Response()
-    _apagar_cookie(molde, settings)
-    return {
-        "WWW-Authenticate": "Bearer",
-        "set-cookie": molde.headers["set-cookie"],
-    }
 
 
 def _apagar_cookie(resposta: Response, settings: Settings) -> None:
     # Os atributos precisam bater com os da gravação — `path` e `samesite`
-    # inclusive. Cookie apagado com `path` diferente não é o mesmo cookie, e
-    # o navegador simplesmente mantém o antigo.
+    # inclusive —, senão o navegador entende que é outro cookie e mantém o antigo.
     resposta.delete_cookie(
         COOKIE_REFRESH,
         path=COOKIE_PATH,
         httponly=True,
-        samesite="strict",
+        samesite="Strict",
         secure=settings.cookie_secure,
-    )
-
-
-def _saida(par: servico.ParDeTokens) -> SessaoOut:
-    return SessaoOut(
-        access_token=par.access,
-        expires_in=par.expira_em_segundos,
-        usuario=_usuario_out(par.usuario),
     )
 
 
@@ -136,213 +89,167 @@ def _usuario_out(usuario: User) -> UsuarioOut:
     )
 
 
-def _origem(request: Request) -> str:
+def _sessao(par: servico.ParDeTokens, status: int = 200) -> Response:
+    resposta = json(
+        SessaoOut(
+            access_token=par.access,
+            expires_in=par.expira_em_segundos,
+            usuario=_usuario_out(par.usuario),
+        ),
+        status=status,
+    )
+    _gravar_cookie(resposta, par.refresh, get_settings())
+    return resposta
+
+
+def _origem() -> str:
     """O IP de quem chama, para o freio.
 
-    `request.client.host`, e não o `X-Forwarded-For` lido na mão: cabeçalho
-    é escrito pelo cliente, e um freio que confia nele é um freio que o
-    atacante desliga trocando uma string. Atrás de proxy, o jeito certo é
-    subir o uvicorn com `--proxy-headers`, que preenche `client` a partir de
-    uma lista de proxies confiáveis — configuração de infraestrutura, não
-    `if` no router.
+    `request.remote_addr`, e não o `X-Forwarded-For` lido na mão: cabeçalho é
+    escrito pelo cliente, e um freio que confia nele o atacante desliga
+    trocando uma string. Atrás de proxy quem preenche o IP real é o
+    `ProxyFix` (ver `create_app`), configurado para confiar só no proxy.
     """
-    return request.client.host if request.client else "desconhecido"
+    return request.remote_addr or "desconhecido"
 
 
-def _travar_se_bloqueado(freio: FreioDep, chaves: list[str], agora: datetime) -> None:
+def _travar_se_bloqueado(freio: RegistroDeTentativas, chaves: list[str], agora: datetime) -> None:
     bloqueio = freio.bloqueio(chaves, agora)
     if bloqueio is None:
         return
-    raise HTTPException(
-        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-        detail=f"muitas tentativas — tente de novo em {bloqueio.faltam}s",
-        # O cabeçalho é o que separa um freio de uma parede: cliente
-        # educado obedece, e quem insiste continua tomando 429.
-        headers={"Retry-After": str(bloqueio.faltam)},
+    raise ErroHttp(
+        429,
+        f"muitas tentativas — tente de novo em {bloqueio.faltam}s",
+        # Cliente educado obedece o Retry-After; quem insiste continua tomando 429.
+        {"Retry-After": str(bloqueio.faltam)},
     )
 
 
-@router.post("/register", response_model=SessaoOut, status_code=status.HTTP_201_CREATED)
-async def cadastrar(
-    dados: CadastroIn,
-    request: Request,
-    resposta: Response,
-    session: SessionDep,
-    hasher: HasherDep,
-    cofre: CofreDep,
-    validade: ValidadeDep,
-    freio: FreioDep,
-    settings: SettingsDep,
-) -> SessaoOut:
+@bp.post("/register")
+def cadastrar() -> Response:
     """Cria a conta e já devolve a sessão.
 
-    O freio aqui é **só por IP**, e não por e-mail: o e-mail do cadastro é
-    escolhido por quem chama, então contar tentativas por ele não freia nada.
-    O que se está limitando é outra coisa — varrer a base perguntando quais
-    e-mails já têm conta, que o 409 abaixo responde.
-
-    Esse 409 é uma concessão consciente: ele confirma que o e-mail existe. A
-    alternativa honesta é responder 201 sempre e mandar um e-mail dizendo "já
-    havia conta aqui", que exige verificação de e-mail funcionando — fluxo que
-    esta loja não tem. Então fica o 409, com o freio limitando a varredura, e
-    esta nota para ninguém achar que passou despercebido.
+    O freio aqui é **só por IP**: o e-mail do cadastro é escolhido por quem
+    chama, então contar por ele não freia nada. O que se limita é varrer a
+    base perguntando quais e-mails já têm conta, que o 409 responde.
     """
+    dados = corpo(CadastroIn)
     agora = datetime.now(UTC)
-    chave = [f"cadastro:{_origem(request)}"]
+    freio = get_freio()
+    chave = [f"cadastro:{_origem()}"]
     _travar_se_bloqueado(freio, chave, agora)
 
     try:
-        par = await servico.registrar(
-            session,
-            hasher,
-            cofre,
+        par = servico.registrar(
+            db.session,
+            get_hasher(),
+            get_cofre(),
             nome=dados.nome,
             email=str(dados.email),
             senha=dados.senha,
-            validade=validade,
+            validade=get_validade(),
             agora=agora,
         )
     except servico.EmailEmUsoError as erro:
         freio.registrar_falha(chave, agora)
-        raise HTTPException(status.HTTP_409_CONFLICT, str(erro)) from erro
+        raise ErroHttp(409, str(erro)) from erro
     except (SenhaFracaError, EmailInvalidoError) as erro:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(erro)) from erro
+        raise ErroHttp(422, str(erro)) from erro
 
-    _gravar_cookie(resposta, par.refresh, settings)
-    return _saida(par)
+    return _sessao(par, status=201)
 
 
-@router.post("/login", response_model=SessaoOut)
-async def entrar(
-    dados: LoginIn,
-    request: Request,
-    resposta: Response,
-    session: SessionDep,
-    hasher: HasherDep,
-    cofre: CofreDep,
-    validade: ValidadeDep,
-    freio: FreioDep,
-    settings: SettingsDep,
-) -> SessaoOut:
+@bp.post("/login")
+def entrar() -> Response:
     """Entra, ou recusa sem contar por quê.
 
     Duas chaves no freio, e as duas precisam liberar: o e-mail impede mil
-    senhas contra uma conta, o IP impede uma senha contra mil contas. Só a
-    primeira deixaria passar o ataque que realmente acontece hoje — lista de
-    senhas vazadas testada uma vez em cada e-mail.
+    senhas contra uma conta, o IP impede uma senha contra mil contas.
     """
+    dados = corpo(LoginIn)
     agora = datetime.now(UTC)
     try:
         email = normalizar_email(str(dados.email))
     except EmailInvalidoError as erro:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(erro)) from erro
+        raise ErroHttp(422, str(erro)) from erro
 
-    chaves = [f"login:{email}", f"ip:{_origem(request)}"]
+    freio = get_freio()
+    chaves = [f"login:{email}", f"ip:{_origem()}"]
     _travar_se_bloqueado(freio, chaves, agora)
 
     try:
-        par = await servico.autenticar(
-            session,
-            hasher,
-            cofre,
+        par = servico.autenticar(
+            db.session,
+            get_hasher(),
+            get_cofre(),
             email=email,
             senha=dados.senha,
-            validade=validade,
+            validade=get_validade(),
             agora=agora,
         )
     except servico.CredenciaisInvalidasError as erro:
         freio.registrar_falha(chaves, agora)
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED,
-            str(erro),
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from erro
+        raise ErroHttp(401, str(erro), {"WWW-Authenticate": "Bearer"}) from erro
 
     freio.limpar(chaves)
-    _gravar_cookie(resposta, par.refresh, settings)
-    return _saida(par)
+    return _sessao(par)
 
 
-@router.post("/refresh", response_model=SessaoOut)
-async def renovar(
-    resposta: Response,
-    session: SessionDep,
-    cofre: CofreDep,
-    validade: ValidadeDep,
-    settings: SettingsDep,
-    drop_refresh: Annotated[str | None, Cookie()] = None,
-) -> SessaoOut:
+@bp.post("/refresh")
+def renovar() -> Response:
     """Troca o refresh por um par novo. É também o bootstrap da sessão.
 
-    A página recarrega e o access, que morava em memória, some junto. Em vez
-    de mostrar tela de login para quem está logado, o front chama este
-    endpoint na abertura: o cookie viaja sozinho e a sessão volta.
-
-    Reúso de token derruba a família e responde 401, igual a qualquer token
-    inválido — a tela não precisa saber a diferença, e contá-la avisaria a
-    quem copiou que a cópia foi percebida.
+    A página recarrega e o access, que morava em memória, some. O front
+    chama este endpoint na abertura: o cookie viaja sozinho e a sessão volta.
+    Reúso de token derruba a família e responde 401, igual a token inválido.
     """
-    if not drop_refresh:
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED,
-            "não há sessão para renovar",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+    settings = get_settings()
+    refresh = request.cookies.get(COOKIE_REFRESH)
+    if not refresh:
+        raise ErroHttp(401, "não há sessão para renovar", {"WWW-Authenticate": "Bearer"})
 
     try:
-        par = await servico.renovar(
-            session, cofre, refresh_token=drop_refresh, validade=validade
+        par = servico.renovar(
+            db.session, get_cofre(), refresh_token=refresh, validade=get_validade()
         )
-    except (TokenInvalidoError, servico.ReusoDeTokenError) as erro:
-        # O cookie morre junto com a recusa, e o cabeçalho vai dentro da
-        # exceção — ver `_cabecalho_que_apaga_o_cookie`.
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED,
-            "sessão expirada, entre de novo",
-            headers=_cabecalho_que_apaga_o_cookie(settings),
-        ) from erro
+    except (TokenInvalidoError, servico.ReusoDeTokenError):
+        # O cookie morto sai junto com a recusa; senão o navegador tentaria
+        # renovar com ele a cada abertura de página, para sempre.
+        resposta = json({"detail": "sessão expirada, entre de novo"}, status=401)
+        resposta.headers["WWW-Authenticate"] = "Bearer"
+        _apagar_cookie(resposta, settings)
+        return resposta
 
-    _gravar_cookie(resposta, par.refresh, settings)
-    return _saida(par)
+    return _sessao(par)
 
 
-@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-async def sair(
-    resposta: Response,
-    session: SessionDep,
-    cofre: CofreDep,
-    settings: SettingsDep,
-    drop_refresh: Annotated[str | None, Cookie()] = None,
-) -> Response:
-    """Sai deste aparelho. Sempre 204, mesmo sem cookie.
-
-    Logout que responde erro é o pior tipo de erro: a pessoa clicou para
-    sair, e o que ela precisa é ter saído. Sem cookie, já não havia sessão —
-    o resultado pedido já é o estado atual.
-    """
-    if drop_refresh:
-        await servico.encerrar(session, cofre, refresh_token=drop_refresh)
-    _apagar_cookie(resposta, settings)
-    resposta.status_code = status.HTTP_204_NO_CONTENT
+@bp.post("/logout")
+def sair() -> Response:
+    """Sai deste aparelho. Sempre 204, mesmo sem cookie: quem clicou em sair
+    precisa ter saído, e sem cookie já não havia sessão."""
+    refresh = request.cookies.get(COOKIE_REFRESH)
+    if refresh:
+        servico.encerrar(db.session, get_cofre(), refresh_token=refresh)
+    resposta = Response(status=204)
+    _apagar_cookie(resposta, get_settings())
     return resposta
 
 
-@router.get("/me", response_model=UsuarioOut)
-async def eu(usuario: UsuarioDep) -> UsuarioOut:
-    return _usuario_out(usuario)
+@bp.get("/me")
+def eu() -> Response:
+    return json(_usuario_out(usuario_atual()))
 
 
-@router.get("/me/orders", response_model=list[PedidoResumoOut])
-async def meus_pedidos(usuario: UsuarioDep, session: SessionDep) -> list[PedidoResumoOut]:
+@bp.get("/me/orders")
+def meus_pedidos() -> Response:
     """Os pedidos desta conta, do mais novo para o mais velho.
 
     A contagem de itens sai de um `GROUP BY` na mesma consulta, e não de
-    carregar as linhas de cada pedido para medir o tamanho da lista: cinco
-    pedidos de quatro itens custariam seis viagens ao banco para desenhar
-    cinco linhas de tela.
+    carregar as linhas de cada pedido só para medir a lista.
     """
+    usuario = usuario_atual()
     itens = func.count(OrderItem.id)
-    linhas = await session.execute(
+    linhas = db.session.execute(
         select(Order, itens)
         .outerjoin(OrderItem, OrderItem.order_id == Order.id)
         .where(Order.user_id == usuario.id)
@@ -350,13 +257,15 @@ async def meus_pedidos(usuario: UsuarioDep, session: SessionDep) -> list[PedidoR
         .order_by(Order.created_at.desc())
         .limit(50)
     )
-    return [
-        PedidoResumoOut(
-            number=pedido.number,
-            status=pedido.status,
-            total=Money(pedido.total_cents).as_decimal,
-            created_at=pedido.created_at,
-            itens=quantos,
-        )
-        for pedido, quantos in linhas.all()
-    ]
+    return json(
+        [
+            PedidoResumoOut(
+                number=pedido.number,
+                status=pedido.status,
+                total=Money(pedido.total_cents).as_decimal,
+                created_at=pedido.created_at,
+                itens=quantos,
+            )
+            for pedido, quantos in linhas.all()
+        ]
+    )

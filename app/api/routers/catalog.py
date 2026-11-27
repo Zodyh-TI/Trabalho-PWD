@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from typing import Annotated
-
-from fastapi import APIRouter, HTTPException, Query, status
+from flask import Blueprint, Response, request
 from sqlalchemy import select
 
-from app.api.deps import SessionDep
-from app.api.schemas import ImageOut, ProductListItem, ProductOut
+from app.api.http import ErroHttp, json
+from app.api.schemas import ImageOut, ProductOut
 from app.api.serializers import (
     family_ref,
     list_item,
@@ -15,9 +13,10 @@ from app.api.serializers import (
     specs,
 )
 from app.domain.media import gallery_order
+from app.infra.db import db
 from app.infra.models import Product
 
-router = APIRouter(prefix="/api/products", tags=["catálogo"])
+bp = Blueprint("catalog", __name__, url_prefix="/api/products")
 
 
 #: Teto de slugs numa consulta só.
@@ -29,15 +28,9 @@ router = APIRouter(prefix="/api/products", tags=["catálogo"])
 MAX_SLUGS = 100
 
 
-@router.get("", response_model=list[ProductListItem], summary="Lista a vitrine")
-async def list_products(
-    session: SessionDep,
-    slug: Annotated[
-        list[str] | None,
-        Query(description="Filtra por slug. Repetível: ?slug=a&slug=b"),
-    ] = None,
-) -> list[ProductListItem]:
-    """A vitrine inteira, ou só os slugs pedidos.
+@bp.get("")
+def list_products() -> Response:
+    """A vitrine inteira, ou só os slugs pedidos (`?slug=a&slug=b`).
 
     O filtro existe para a página de favoritos: ela guarda slugs no navegador
     e precisa dos produtos correspondentes. Sem ele, mostrar três favoritos
@@ -52,6 +45,7 @@ async def list_products(
     não é erro: é informação, e a tela de favoritos a usa para dizer que o
     item saiu em vez de simplesmente sumir com ele.
     """
+    slug = request.args.getlist("slug") if "slug" in request.args else None
     consulta = select(Product).where(Product.active.is_(True))
 
     if slug is not None:
@@ -60,23 +54,24 @@ async def list_products(
         # catálogo inteiro.
         consulta = consulta.where(Product.slug.in_(slug[:MAX_SLUGS]))
 
-    result = await session.execute(consulta.order_by(Product.position, Product.id))
+    result = db.session.execute(consulta.order_by(Product.position, Product.id))
     products = result.scalars().unique().all()
-    return [list_item(product) for product in products]
+    return json([list_item(product) for product in products])
 
 
-@router.get("/{slug}", response_model=ProductOut, summary="Detalhe do produto")
-async def get_product(slug: str, session: SessionDep) -> ProductOut:
-    result = await session.execute(
+@bp.get("/<slug>")
+def get_product(slug: str) -> Response:
+    """Detalhe do produto."""
+    result = db.session.execute(
         select(Product).where(Product.slug == slug, Product.active.is_(True))
     )
     product = result.scalars().unique().one_or_none()
     if product is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Produto não encontrado")
+        raise ErroHttp(404, "Produto não encontrado")
 
     variants = serialize_variants(product)
     vendaveis = [v for v in variants if v.in_stock]
-    return ProductOut(
+    return json(ProductOut(
         slug=product.slug,
         name=product.name,
         description=product.description,
@@ -94,4 +89,4 @@ async def get_product(slug: str, session: SessionDep) -> ProductOut:
             ImageOut(url=f.url, alt=f.alt, kind=f.kind)
             for f in gallery_order(product.to_domain_photos())
         ],
-    )
+    ))

@@ -62,7 +62,7 @@ class BrasilApiCep:
         # de propósito — o PythonAnywhere gratuito roda um processo só.
         self._cache: dict[str, tuple[float, CepInfo]] = {}
 
-    async def consultar(self, cep: str) -> CepInfo:
+    def consultar(self, cep: str) -> CepInfo:
         digitos = normalizar(cep)
 
         guardado = self._cache.get(digitos)
@@ -70,8 +70,8 @@ class BrasilApiCep:
             return guardado[1]
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as cliente:
-                resposta = await cliente.get(f"{self.url_base}/{digitos}")
+            with httpx.Client(timeout=self.timeout) as cliente:
+                resposta = cliente.get(f"{self.url_base}/{digitos}")
         except httpx.TimeoutException as erro:
             raise CepError("O serviço de CEP demorou a responder. Tente de novo.", 504) from erro
         except httpx.HTTPError as erro:

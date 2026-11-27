@@ -6,48 +6,47 @@ Um endpoint só, e é de propósito: o papel de administrador precisava existir
 para valer alguma coisa. Papel que não guarda nada é decoração — e decoração
 não tem teste, então ninguém descobre quando ela para de funcionar.
 
-O que protege este router não é o prefixo `/admin` no caminho: é a dependência
-`AdminDep`, declarada no `APIRouter`. Segurança por nome de rota é a falha que
-se descobre quando alguém adivinha a rota.
+O que protege este blueprint não é o prefixo `/admin` no caminho: é o
+`before_request`, que chama `admin_atual()` antes de qualquer rota.
+Segurança por nome de rota é a falha que se descobre quando alguém adivinha
+a rota.
 """
 
 from __future__ import annotations
 
-from typing import Annotated
-
-from fastapi import APIRouter, Depends, Query
+from flask import Blueprint, Response
 from sqlalchemy import func, select
 
-from app.api.deps import SessionDep, admin_atual
+from app.api.deps import admin_atual
+from app.api.http import consulta, json
 from app.api.schemas import PedidoAdminOut
 from app.domain.money import Money
 from app.domain.orders import OrderStatus
+from app.infra.db import db
 from app.infra.models import Order, OrderItem, User
 
-router = APIRouter(
-    prefix="/api/admin",
-    tags=["administração"],
-    # Na declaração do router, não em cada função. Endpoint novo entra
-    # protegido por padrão; proteger um a um é um convite a esquecer o
-    # próximo — e o esquecimento não tem sintoma nenhum até ser explorado.
-    dependencies=[Depends(admin_atual)],
-)
+bp = Blueprint("admin", __name__, url_prefix="/api/admin")
 
 
-@router.get("/orders", response_model=list[PedidoAdminOut])
-async def listar_pedidos(
-    session: SessionDep,
-    status: Annotated[OrderStatus | None, Query(description="Filtra por situação")] = None,
-    limite: Annotated[int, Query(ge=1, le=200)] = 50,
-) -> list[PedidoAdminOut]:
+@bp.before_request
+def _so_admin() -> None:
+    # No blueprint, não em cada função. Endpoint novo entra protegido por
+    # padrão; proteger um a um é um convite a esquecer o próximo.
+    admin_atual()
+
+
+@bp.get("/orders")
+def listar_pedidos() -> Response:
     """Os pedidos, do mais novo para o mais velho.
 
     `limite` tem teto de 200 no próprio schema. Sem teto, `?limite=999999`
     carrega a tabela inteira na memória do processo — e quem vai achar isso
     não é o administrador, é o primeiro robô que testar o parâmetro.
     """
+    status = consulta("status", OrderStatus | None, None)
+    limite = consulta("limite", int, 50, ge=1, le=200)
     itens = func.count(OrderItem.id)
-    consulta = (
+    sel = (
         # O e-mail da conta entra como coluna do join, e não por relação
         # carregada: `Order` não tem `relationship` para `User` justamente
         # para que ninguém leia o dono do pedido sem perceber que está
@@ -64,10 +63,10 @@ async def listar_pedidos(
         .limit(limite)
     )
     if status is not None:
-        consulta = consulta.where(Order.status == status)
+        sel = sel.where(Order.status == status)
 
-    linhas = await session.execute(consulta)
-    return [
+    linhas = db.session.execute(sel)
+    return json([
         PedidoAdminOut(
             number=pedido.number,
             status=pedido.status,
@@ -79,4 +78,4 @@ async def listar_pedidos(
             conta=email_da_conta,
         )
         for pedido, email_da_conta, quantos in linhas.all()
-    ]
+    ])

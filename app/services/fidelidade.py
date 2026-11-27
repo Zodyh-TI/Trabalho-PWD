@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.domain.fidelidade import Historico, Placar, calcular, pontos_por_pedido
 from app.domain.orders import OrderStatus
@@ -36,11 +36,11 @@ class LancamentoDePontos:
     pontos: int
 
 
-async def placar_da_conta(
-    session: AsyncSession, user_id: int
+def placar_da_conta(
+    session: Session, user_id: int
 ) -> tuple[Placar, list[LancamentoDePontos]]:
     pedidos = (
-        await session.execute(
+        session.execute(
             select(Order.id, Order.number, Order.created_at, Order.total_cents)
             .where(Order.user_id == user_id, Order.status.in_(PAGOS))
             .order_by(Order.created_at.desc())
@@ -52,7 +52,7 @@ async def placar_da_conta(
     limitada = False
     if ids:
         linhas = (
-            await session.execute(
+            session.execute(
                 select(Family.slug, Product.limited_edition)
                 .select_from(OrderItem)
                 .join(Variant, Variant.id == OrderItem.variant_id)
@@ -65,10 +65,10 @@ async def placar_da_conta(
         familias = {f for f, _ in linhas if f}
         limitada = any(lim for _, lim in linhas)
 
-    favoritos = await session.scalar(
+    favoritos = session.scalar(
         select(func.count(FavoriteRow.id)).where(FavoriteRow.user_id == user_id)
     ) or 0
-    enderecos = await session.scalar(
+    enderecos = session.scalar(
         select(func.count(AddressRow.id)).where(AddressRow.user_id == user_id)
     ) or 0
 

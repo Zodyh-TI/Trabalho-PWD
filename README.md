@@ -1,6 +1,6 @@
 # DROP — esportes radicais e de luxo
 
-Trabalho final de Programação Web (prof. Fernando). Loja on-line em **FastAPI** com
+Trabalho final de Programação Web (prof. Fernando). Loja on-line em **Flask + Flask-SQLAlchemy** com
 catálogo, sacola, checkout em etapas, pagamento simulado (Pix e cartão), rastreio
 animado, área do cliente e painel administrativo. Visual de *maison*: equipamento de
 alta performance vendido com a linguagem de uma marca de relojoaria.
@@ -47,16 +47,17 @@ nem favoritos do outro.
 
 ## Tecnologias
 
-- **Back-end**: Python 3.12, FastAPI, SQLAlchemy 2 assíncrono + aiosqlite (SQLite),
-  Alembic, JWT (PyJWT, HS256), argon2id, httpx, pydantic-settings.
+- **Back-end**: Python 3.12, **Flask 3** (blueprints) e **Flask-SQLAlchemy 3** sobre o
+  SQLAlchemy 2 (SQLite), Alembic, JWT (PyJWT, HS256), argon2id, httpx, Pydantic
+  (validação de entrada e saída) e pydantic-settings.
 - **Front-end**: HTML, CSS e JavaScript puros (ES modules, sem build), servidos pela
   própria app. Chart.js via CDN no painel. Fontes Cormorant Garamond e Manrope.
 - **Qualidade**: pytest, flake8 (zero avisos).
 
 ## API externa: BrasilAPI (CEP)
 
-`GET https://brasilapi.com.br/api/cep/v2/{cep}`, consumida pelo servidor em
-`app/infra/brasilapi.py` e exposta em `GET /api/cep/{cep}` (exige login).
+`GET https://brasilapi.com.br/api/cep/v2/<cep>`, consumida pelo servidor em
+`app/infra/brasilapi.py` e exposta em `GET /api/cep/<cep>` (exige login).
 
 - Não precisa de chave, devolve JSON limpo e responde 404 de verdade para CEP inexistente.
 - **`brasilapi.com.br` está na lista de sites liberados da conta gratuita do
@@ -83,10 +84,9 @@ python rodar.py                    # cria .env, migra, carrega o catálogo e sob
 |---|---|
 | Loja | http://localhost:8000 |
 | Painel | http://localhost:8000/painel/ |
-| API (Swagger, só com `DEBUG=true`) | http://localhost:8000/docs |
 
 Passo a passo manual: `cp .env.example .env`, depois `alembic upgrade head`,
-`python -m scripts.seed` e `uvicorn app.main:app --reload`.
+`python -m scripts.seed` e `flask --app app.main:app run --port 8000 --debug`.
 
 ## Testes e lint
 
@@ -104,26 +104,28 @@ adaptador da BrasilAPI com a rede simulada.
 ```
 app/
   api/
-    deps.py          dependências: sessão, usuario_atual, AdminDep, pedido_do_usuario
-    routers/         auth, admin, painel, catalog, modalities, checkout, me, cep
+    deps.py          usuario_atual, admin_atual, pedido_do_usuario (dono do pedido)
+    http.py          cola Flask + Pydantic: corpo(), consulta(), json(), ErroHttp
+    routers/         blueprints: auth, admin, painel, catalog, modalities, checkout, me, cep
     schemas.py       entrada e saída (Pydantic)
   domain/            regras puras (estoque, pagamentos, rastreio, identidade)
   services/          casos de uso (checkout, identidade, comprovante)
-  infra/             banco, models, segurança, e-mail, brasilapi.py
+  infra/             db.py (Flask-SQLAlchemy), models, segurança, e-mail, brasilapi.py
   config.py          configuração (.env), com caminhos absolutos
-  main.py            cria a app, confere o schema do Alembic e serve web/
-migrations/          Alembic (env.py assíncrono + revisões)
+  main.py            create_app(): blueprints, erros, schema do Alembic e serve web/
+migrations/          Alembic (env.py + revisões)
 scripts/             seed.py, catalogo.py, criar_admin.py, otimizar_imagens.py, prompts_imagens.py
 tests/               pytest
 web/                 site da loja (HTML/CSS/JS) + painel/ + static/
 docs/                prompts-imagens.md (roteiro das fotos)
-wsgi_pythonanywhere.py   plano B do deploy (WSGI via a2wsgi)
+deploy/              pythonanywhere.sh (deploy automático)
+wsgi_pythonanywhere.py   entrada WSGI do PythonAnywhere
 ```
 
 ## Mapa das rotas
 
-**Públicas:** `GET /api/products`, `/api/products/{slug}`, `/api/families`,
-`/api/modalities`, `/api/modalities/{slug}`, `/api/health`, `/api/config`;
+**Públicas:** `GET /api/products`, `/api/products/<slug>`, `/api/families`,
+`/api/modalities`, `/api/modalities/<slug>`, `/api/health`, `/api/config`;
 `POST /api/auth/register`, `/login`, `/refresh`, `/logout`; e
 `POST /api/webhooks/payments`, que exige o cabeçalho `X-Webhook-Secret`.
 
@@ -133,58 +135,47 @@ wsgi_pythonanywhere.py   plano B do deploy (WSGI via a2wsgi)
 |---|---|---|---|
 | `GET /api/auth/me`, `GET /api/auth/me/orders` | 401 | 200 | só os próprios |
 | `POST /api/checkout` | 401 | 201 | (o pedido nasce com o dono) |
-| `GET /api/orders/{numero}` | 401 | 200 | **404** |
-| `POST /api/orders/{numero}/payments` | 401 | 200 | **404** |
-| `POST /api/orders/{numero}/simulate` (só com `DEMO_PAGAMENTOS=true`) | 401 | 200 | **404** |
-| `GET /api/orders/{numero}/tracking` | 401 | 200 | **404** |
+| `GET /api/orders/<numero>` | 401 | 200 | **404** |
+| `POST /api/orders/<numero>/payments` | 401 | 200 | **404** |
+| `POST /api/orders/<numero>/simulate` (só com `DEMO_PAGAMENTOS=true`) | 401 | 200 | **404** |
+| `GET /api/orders/<numero>/tracking` | 401 | 200 | **404** |
 | `GET/POST /api/me/addresses` | 401 | 200/201 | só os próprios |
-| `PUT/DELETE /api/me/addresses/{id}` | 401 | 200/204 | **404** |
+| `PUT/DELETE /api/me/addresses/<id>` | 401 | 200/204 | **404** |
 | `GET/POST/DELETE /api/me/favorites` | 401 | 200/204 | só os próprios |
 | `GET /api/me/clube` (pontos, nível, conquistas) | 401 | 200 | só os próprios |
-| `GET /api/cep/{cep}` | 401 | 200 | 200 |
+| `GET /api/cep/<cep>` | 401 | 200 | 200 |
 
 Outro usuário recebe 404, e não 403, para não confirmar que o pedido existe. O admin
 passa em todas.
 
-**Admin** (`AdminDep` declarado no router inteiro): `/api/admin/*` e `/api/painel/*`.
+**Admin** (`before_request` do blueprint chama `admin_atual()`): `/api/admin/*` e `/api/painel/*`.
 Sem login dá 401, cliente dá 403.
 
-## Deploy no PythonAnywhere
+## Deploy no PythonAnywhere (sem GitHub)
 
-1. Crie o token de API em *Account → API Token*.
-2. **Jeito rápido:** num console Bash do PythonAnywhere, um comando faz tudo
-   (clone, virtualenv, `.env` com segredos gerados, migrações, seed, site e conferência):
-
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/SEU_GITHUB/Trabalho-PWD/main/deploy/pythonanywhere.sh) SEU_GITHUB
-```
-
-   Rodar o mesmo comando depois atualiza o site. **Passo a passo manual**, se preferir
-   (troque `SEU_GITHUB` pelo seu usuário do GitHub):
+1. **No PC:** dois cliques em `empacotar.bat`. Ele gera `drop-deploy.zip` a partir do
+   último commit, então `.env`, banco, `outbox/`, `logs/` e `.venv` nunca entram.
+2. **PythonAnywhere → Files:** envie o `drop-deploy.zip` para `/home/mateus1008s/`.
+3. *(Opcional, mas deixa tudo automático)* **Account → API Token:** clique em *Create*.
+4. **PythonAnywhere → Consoles → Bash:**
 
 ```bash
-cd ~
-git clone https://github.com/SEU_GITHUB/Trabalho-PWD.git     # senha = token do GitHub
-cd Trabalho-PWD
-mkvirtualenv drop-venv --python=python3.12
-pip install -r requirements.txt
-cp .env.example .env
-python -c "import secrets; print(secrets.token_urlsafe(48))"   # use em JWT_SECRET
-python -c "import secrets; print(secrets.token_urlsafe(32))"   # use em WEBHOOK_SECRET
-nano .env    # DEBUG=false, JWT_SECRET, COOKIE_SECURE=true, WEBHOOK_SECRET, ADMIN_SENHA,
-             # DATABASE_URL=sqlite+aiosqlite:////home/mateus1008s/Trabalho-PWD/drop.db
-alembic upgrade head
-python -m scripts.seed
-pip install --upgrade pythonanywhere
-pa website create --domain mateus1008s.pythonanywhere.com --command '/home/mateus1008s/.virtualenvs/drop-venv/bin/uvicorn --app-dir /home/mateus1008s/Trabalho-PWD --uds ${DOMAIN_SOCKET} --proxy-headers --forwarded-allow-ips=* app.main:app'
+unzip -o ~/drop-deploy.zip -d ~/Trabalho-PWD && bash ~/Trabalho-PWD/deploy/pythonanywhere.sh
 ```
 
-3. Confira `https://mateus1008s.pythonanywhere.com/api/health`, que deve responder
-   `{"status":"ok"}`.
-4. Logs: `tail -n 50 /var/log/mateus1008s.pythonanywhere.com.error.log`.
+O script cria a virtualenv, instala `requirements.txt`, gera o `.env` de produção
+(`DEBUG=false`, `COOKIE_SECURE=true`, `ATRAS_DE_PROXY=true`, segredos aleatórios e a
+**senha do admin, mostrada na tela**), roda `alembic upgrade head` e o seed, cria o web
+app (Python 3.12, virtualenv, `/static/`, HTTPS), escreve o arquivo WSGI e recarrega.
+Sem o token de API, ele mostra os três cliques a fazer na aba **Web** e depois *Reload*.
 
-**Plano B (WSGI pela aba Web):** *Add a new web app → Manual configuration → Python
-3.12*. Informe a virtualenv `/home/mateus1008s/.virtualenvs/drop-venv`. No arquivo WSGI:
+5. Confira `https://mateus1008s.pythonanywhere.com/api/health` → `{"status":"ok"}`.
+   Logs: `tail -n 50 /var/log/mateus1008s.pythonanywhere.com.error.log`.
+
+**Atualizar depois:** gere um zip novo, envie e rode o mesmo comando. O banco e o
+`.env` do servidor são mantidos.
+
+**Arquivo WSGI** (o script escreve sozinho em `/var/www/mateus1008s_pythonanywhere_com_wsgi.py`):
 
 ```python
 import sys
@@ -194,19 +185,13 @@ if caminho not in sys.path:
 from wsgi_pythonanywhere import application  # noqa: E402,F401
 ```
 
-Em *Static files*, mapeie `/static/` para `/home/mateus1008s/Trabalho-PWD/web/static/`.
-Ative *Force HTTPS* e clique em *Reload*.
-
-**Atualizar depois:** `git pull`, depois `pip install -r requirements.txt` e
-`alembic upgrade head` se for o caso, e por fim
-`pa website reload --domain mateus1008s.pythonanywhere.com`.
-
 ### Nota sobre o IP atrás do proxy
 
-O freio de login conta tentativas por IP com `request.client.host`. O uvicorn com
-`--proxy-headers --forwarded-allow-ips=*` preenche esse valor a partir do
-`X-Forwarded-For` que o proxy do PythonAnywhere envia. O código nunca lê o cabeçalho na
-mão. O freio também conta por e-mail, então trocar de IP não libera tentativas
+O freio de login conta tentativas por IP com `request.remote_addr`. Em produção
+(`ATRAS_DE_PROXY=true`) o `ProxyFix` do Werkzeug preenche esse valor com o
+`X-Forwarded-For` **do último salto**, que é o proxy do PythonAnywhere; um cabeçalho
+forjado pelo cliente fica mais à esquerda e é ignorado. O código nunca lê o cabeçalho
+na mão. O freio também conta por e-mail, então trocar de IP não libera tentativas
 ilimitadas contra a mesma conta.
 
 ## Fotos
@@ -228,29 +213,25 @@ O otimizador gera WebP de 1200 e 600 px com até ~180 KB cada. O orçamento tota
 | Só o back-end foi entregue; faltava a pasta `web/` | `web/` agora está no repositório: vitrine, coleção, produto, sacola, checkout, entrar, cadastro, Minha conta, pedidos, endereços, favoritos, DROP Clube e o painel. |
 | Dashboard: faltava a página com os gráficos | `/painel/` usa Chart.js para mostrar `/api/painel/serie` (faturamento e pedidos no tempo), `/api/painel/mais-vendidos` e `/api/painel/categorias`, além de indicadores, alertas e tabelas. |
 | Gamificação | DROP Clube: pontos por compra, níveis de cliente, conquistas e extrato (`app/domain/fidelidade.py`, `GET /api/me/clube`, `/conta/clube.html`), com testes em `tests/test_fidelidade.py`. |
-| O enunciado pedia Flask com Flask-SQLAlchemy | Mantido em FastAPI com SQLAlchemy 2 assíncrono, a mesma stack avaliada no PP3, cujos pontos fortes foram exatamente essa estrutura. Reescrever tudo em Flask às vésperas da entrega arriscaria o que já está pronto e testado. Ver a nota abaixo. |
-
-> **Sobre Flask × FastAPI.** Os dois são microframeworks Python com rotas por
-> decorador, e o SQLAlchemy é o mesmo ORM por baixo do Flask-SQLAlchemy. A troca
-> mudaria a sintaxe das rotas, não os conceitos do trabalho (rotas protegidas, dados por
-> usuário, API externa, migrações e deploy). Se o professor exigir Flask, a separação
-> entre `domain/` e `services/` permite portar só a camada `app/api/`.
+| O enunciado pedia Flask com Flask-SQLAlchemy | O back-end foi portado de FastAPI para **Flask 3 + Flask-SQLAlchemy 3**: cada router virou um *blueprint*, a sessão é `db.session` e os models herdam de `db.Model`. O contrato da API ficou idêntico (mesmas rotas, status e JSON), então o site e o painel não mudaram. As camadas `domain/` e `services/` foram mantidas. |
 
 ## Para a apresentação: os trechos-chave
 
-- **Dependência de dono do pedido** (`pedido_do_usuario` em `app/api/deps.py`): toda
-  rota `/orders/{numero}` recebe o pedido por essa dependência. Ela busca pelo número e
+- **Dono do pedido** (`pedido_do_usuario` em `app/api/deps.py`): toda rota
+  `/orders/<numero>` começa com `pedido = pedido_do_usuario(numero)`. Ela busca pelo número e
   confere se `pedido.user_id == usuario.id`; se não for dele (e ele não for admin),
   responde 404. Assim nenhuma rota esquece de checar o dono, e o 404 não revela que o
   pedido existe.
 - **Adaptador da API externa** (`app/infra/brasilapi.py`): uma classe isola a BrasilAPI.
-  Ela valida o CEP, chama com `httpx.AsyncClient` e timeout, guarda em cache e devolve
+  Ela valida o CEP, chama com `httpx.Client` e timeout, guarda em cache e devolve
   um `CepInfo` ou um `CepError` com mensagem pronta. O router `/api/cep` só traduz para
   HTTP. Trocar de provedor é trocar esse arquivo.
 - **`usuario_atual`** (`app/api/deps.py`): lê o `Authorization: Bearer`, valida o JWT
   (assinatura, validade, tipo) e carrega o usuário. Sem token ou com token inválido,
-  responde 401. As rotas usam `UsuarioDep` e nunca leem o usuário de outro lugar.
+  responde 401. O usuário fica guardado em `flask.g` durante a requisição. Os blueprints
+  `me`, `admin` e `painel` chamam essa checagem num `before_request`, então nenhuma rota
+  nova nasce desprotegida.
 - **`env.py` do Alembic** (`migrations/env.py`): pega a URL do banco das mesmas
-  `Settings` da app, importa os models para preencher `Base.metadata` e roda as
-  migrações em modo assíncrono, com `render_as_batch` para o SQLite. Na subida, a app
+  `Settings` da app, importa os models para preencher `Base.metadata` (a mesma base do
+  `db.Model`) e roda as migrações com `render_as_batch` para o SQLite. Na subida, a app
   confere se o banco está no *head* e se recusa a subir se não estiver.
