@@ -68,7 +68,7 @@ from app.domain.money import Money
 from app.domain.orders import OrderStatus
 from app.domain.payments import PaymentMethod, PaymentStatus
 from app.domain.stock import StockEntryKind, compute_balance
-from app.infra.db import db
+from app.infra.db import db, travar
 from app.infra.models import Order, Product, StockEntryRow, User, Variant
 from app.services import analytics
 from app.services.fidelidade import placar_da_conta
@@ -736,13 +736,18 @@ def lancar_movimento(sku: str) -> Response:
     if tipo not in permitidos:
         raise ErroHttp(422, f"{tipo.value} é lançamento do checkout, não do painel")
 
+    variante_id = session.scalar(select(Variant.id).where(Variant.sku == sku))
+    if variante_id is None:
+        raise ErroHttp(404, f"SKU {sku} não existe")
+    # Trava antes de ler o saldo: dois ajustes simultâneos conferiam o mesmo saldo.
+    travar(session, Variant, [variante_id])
     variante = session.scalar(
         select(Variant)
-        .where(Variant.sku == sku)
+        .where(Variant.id == variante_id)
         .options(selectinload(Variant.stock_entries), selectinload(Variant.product))
+        .execution_options(populate_existing=True)
     )
-    if variante is None:
-        raise ErroHttp(404, f"SKU {sku} não existe")
+    assert variante is not None
 
     if movimento.quantidade == 0:
         raise ErroHttp(422, "lançamento de quantidade zero não tem sentido")
@@ -811,6 +816,22 @@ def _item_de_estoque(
 # ----------------------------------------------------------------- relatórios
 
 
+#: Começos que o Excel/LibreOffice interpretam como fórmula (chr(9) = TAB, chr(13) = CR).
+_INICIO_DE_FORMULA = ("=", "+", "-", "@", chr(9), chr(13))
+
+
+def _celula_segura(valor: Any) -> Any:
+    """Neutraliza fórmula em texto digitado por cliente (injeção de CSV, OWASP).
+
+    Um cliente que se cadastra como `=HYPERLINK("https://...")` virava um link
+    clicável (ou pior) na planilha do admin. O apóstrofo na frente faz a
+    planilha mostrar o texto como texto. Números ficam intactos: só `str` muda.
+    """
+    if isinstance(valor, str) and valor.startswith(_INICIO_DE_FORMULA):
+        return "'" + valor
+    return valor
+
+
 def _csv(cabecalho: list[str], linhas: list[list[Any]], nome: str) -> Response:
     """CSV com BOM e ponto e vírgula, porque o destino é o Excel em pt-BR.
 
@@ -822,7 +843,7 @@ def _csv(cabecalho: list[str], linhas: list[list[Any]], nome: str) -> Response:
     buffer = io.StringIO()
     escritor = csv.writer(buffer, delimiter=";")
     escritor.writerow(cabecalho)
-    escritor.writerows(linhas)
+    escritor.writerows([[_celula_segura(c) for c in linha] for linha in linhas])
     dados = "﻿" + buffer.getvalue()
 
     return Response(

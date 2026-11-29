@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacidade e seus dados — DROP</title>
+  <meta name="description" content="Como a DROP trata os seus dados pessoais (LGPD).">
+  <meta name="theme-color" content="#F5F2EA">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="DROP">
+  <meta property="og:title" content="Privacidade e seus dados — DROP">
+  <meta property="og:description" content="Como a DROP trata os seus dados pessoais (LGPD).">
+  <meta property="og:image" content="/static/img/marca/hero-snowboard-poster.webp">
+  <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;500&family=Manrope:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/base.css">
+  <link rel="stylesheet" href="/static/css/componentes.css">
+  <link rel="stylesheet" href="/static/css/paginas.css">
+  <script>try{var h=document.documentElement,m=localStorage.getItem("drop_reduzir_movimento");if(m==="1"||(m===null&&matchMedia("(prefers-reduced-motion: reduce)").matches))h.classList.add("sem-movimento");if(localStorage.getItem("drop_alto_contraste")==="1")h.classList.add("alto-contraste")}catch(e){}</script>
+</head>
+<body>
+  <a class="pular" href="#conteudo">Pular para o conteúdo</a>
+  <div data-header></div>
+  <main id="conteudo" tabindex="-1">
+    <div class="conteiner" style="max-width:760px;padding-block:48px 96px">
+      <div class="titulo-pagina"><span class="eyebrow">Ajuda</span><h1>Privacidade e seus dados</h1></div>
+      <h2>O que guardamos e por quê</h2>
+      <ul>
+        <li><b>Conta</b> (nome, e-mail e senha guardada só como hash argon2): para você entrar. Base legal: execução de contrato.</li>
+        <li><b>Endereços e pedidos</b>: para entregar e emitir o comprovante. Base legal: execução de contrato. Pedidos pagos ficam guardados mesmo após a exclusão da conta, por obrigação legal e fiscal (LGPD art. 16, I).</li>
+        <li><b>Favoritos e pontos do DROP Clube</b>: para a sua conta funcionar como você espera.</li>
+        <li><b>Cartão</b>: o número nunca chega ao nosso servidor. Só trafega o token do gateway de pagamento.</li>
+      </ul>
+      <h2>Cookies</h2>
+      <p>Usamos um único cookie, <code>drop_refresh</code>, estritamente necessário para manter você conectado (HttpOnly, só enviado para o endereço de login). Não há cookies de publicidade nem de análise. As preferências de acessibilidade ficam no seu navegador (localStorage).</p>
+      <h2>Seus direitos (LGPD, art. 18)</h2>
+      <p>Na sua <a href="/conta/">conta</a>, em <b>Seus dados</b>, você pode:</p>
+      <ul>
+        <li><b>Baixar meus dados</b>: um arquivo com tudo o que guardamos sobre você (acesso e portabilidade).</li>
+        <li><b>Excluir minha conta</b>: apaga endereços e favoritos, encerra as sessões e anonimiza a conta.</li>
+        <li>Corrigir endereços a qualquer momento em <a href="/conta/enderecos.html">Meus endereços</a>.</li>
+      </ul>
+      <p>Para outros pedidos, use o e-mail de atendimento do rodapé. Você também pode reclamar à ANPD (Autoridade Nacional de Proteção de Dados).</p>
+      <p class="aviso" style="margin-top:40px">A DROP é um <b>projeto acadêmico</b>: a empresa, o CNPJ e os pagamentos são fictícios. Nada é cobrado de verdade e nenhum produto é enviado.</p>
+    </div>
+  </main>
+  <div data-rodape></div>
+  <script type="module" src="/static/js/paginas/erro.js"></script>
+</body>
+</html>

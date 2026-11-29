@@ -37,6 +37,7 @@ from app.api.deps import get_email_sender, pedido_do_usuario, usuario_atual
 from app.api.http import ErroHttp, consulta, corpo, json
 from app.api.schemas import (
     CheckoutIn,
+    DesistenciaOut,
     EnderecoOut,
     OrderItemOut,
     OrderOut,
@@ -54,13 +55,13 @@ from app.domain import tracking
 from app.domain.address import Endereco, EnderecoInvalidoError
 from app.domain.mail import EmailSender
 from app.domain.money import Money
-from app.domain.orders import OrderStatus
+from app.domain.orders import OrderStatus, desistir_ate, pode_desistir
 from app.domain.payments import FakeGateway, PaymentMethod, PaymentStatus
 from app.domain.stock import InsufficientStockError
 from app.infra.db import db
 from app.infra.models import Order
 from app.services import checkout as servico
-from app.services.notify import enviar_comprovante
+from app.services.notify import enviar_comprovante, enviar_confirmacao_de_desistencia
 
 bp = Blueprint("checkout", __name__, url_prefix="/api")
 
@@ -136,6 +137,10 @@ def _saida(pedido: Order) -> OrderOut:
         total=Money(pedido.total_cents).as_decimal,
         created_at=pedido.created_at,
         reserved_until=pedido.reserved_until,
+        pode_desistir=pode_desistir(
+            pedido.status, servico.entrega_prevista(pedido), datetime.now(UTC)
+        ),
+        desistir_ate=desistir_ate(pedido.status, servico.entrega_prevista(pedido)),
         items=[
             OrderItemOut(
                 sku=i.sku,
@@ -207,6 +212,8 @@ def criar_checkout() -> Response:
         # 409 e não 400: o pedido está correto, o mundo é que mudou entre a
         # vitrine e o botão. Adianta tentar de novo com menos peças.
         raise ErroHttp(409, f"{e.sku}: pedido {e.requested}, disponível {e.available}") from e
+    except servico.LimiteDePedidosError as e:
+        raise ErroHttp(409, str(e)) from e
     except servico.CheckoutError as e:
         raise ErroHttp(400, str(e)) from e
 
@@ -228,6 +235,8 @@ def abrir_pagamento(numero: str) -> Response:
         servico.abrir_cobranca(
             session, pedido, dados_in.metodo, GATEWAY, card_token=dados_in.card_token
         )
+    except servico.TentativasDeCartaoError as e:
+        raise ErroHttp(429, str(e)) from e
     except servico.CheckoutError as e:
         raise ErroHttp(409, str(e)) from e
 
@@ -240,6 +249,25 @@ def abrir_pagamento(numero: str) -> Response:
         enviar_comprovante(session, pedido, get_email_sender(), get_settings())
 
     return json(_saida(pedido))
+
+
+@bp.post("/orders/<numero>/desistir")
+def desistir(numero: str) -> Response:
+    """Desistência da compra (CDC art. 49 e Decreto 7.962/2013, art. 5º).
+
+    Pelo mesmo meio da compra, com confirmação imediata: o protocolo volta na
+    resposta e por e-mail. Pendente cancela; pago estorna (até 7 dias da entrega).
+    """
+    pedido = pedido_do_usuario(numero)
+    session = db.session
+    try:
+        protocolo = servico.desistir(session, pedido)
+    except servico.CheckoutError as e:
+        raise ErroHttp(409, str(e)) from e
+    atual = servico.buscar_pedido(session, numero)
+    assert atual is not None
+    enviar_confirmacao_de_desistencia(atual, protocolo, get_email_sender(), get_settings())
+    return json(DesistenciaOut(protocolo=protocolo, pedido=_saida(atual)))
 
 
 @bp.get("/orders/<numero>")

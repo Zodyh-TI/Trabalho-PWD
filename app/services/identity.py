@@ -33,6 +33,7 @@ from app.domain.identity import (
     normalizar_email,
     validar_senha,
 )
+from app.infra.db import travar
 from app.infra.models import RefreshTokenRow, User
 from app.infra.security import novo_jti
 
@@ -305,15 +306,28 @@ def renovar(
     agora = agora or datetime.now(UTC)
     claims = cofre.abrir(refresh_token, TipoDeToken.REFRESH)
 
-    linha = session.scalar(
-        select(RefreshTokenRow).where(RefreshTokenRow.jti == claims.jti)
-    )
-    if linha is None:
+    linha_id = session.scalar(select(RefreshTokenRow.id).where(RefreshTokenRow.jti == claims.jti))
+    if linha_id is None:
         # Assinatura boa e nenhuma linha: token de antes de uma limpeza, ou
         # de outro banco. Não dá para rotacionar o que não se conhece.
         raise TokenInvalidoError("refresh desconhecido")
+    # Trava antes de conferir: duas renovações simultâneas com o mesmo token
+    # passavam as duas pela conferência e rotacionavam duas vezes.
+    travar(session, RefreshTokenRow, [linha_id])
+    linha = session.get(RefreshTokenRow, linha_id, populate_existing=True)
+    assert linha is not None
 
     if linha.revoked_at is not None:
+        if _troca_recente(session, linha, agora):
+            # Várias abas abertas juntas mandam o mesmo cookie: a primeira
+            # rotacionou um instante atrás. Não é roubo — emite um par novo na
+            # mesma família em vez de derrubar a sessão do cliente.
+            usuario = session.get(User, linha.user_id)
+            if usuario is None or not usuario.active:
+                raise TokenInvalidoError("conta indisponível")
+            par = _emitir_par(session, cofre, usuario, validade, agora, linha.family)
+            session.commit()
+            return par
         _revogar_familia(session, linha.family, agora)
         session.commit()
         raise ReusoDeTokenError("refresh já utilizado")
@@ -333,6 +347,29 @@ def renovar(
     linha.replaced_by = _jti_do(cofre, par.refresh)
     session.commit()
     return par
+
+
+#: Janela em que o refresh recém-trocado ainda é aceito (abas abertas juntas).
+#: Curta de propósito: quem copiou um token precisa usá-lo nesse intervalo, e
+#: fora dele o reúso continua derrubando a família inteira.
+GRACA_DE_ROTACAO = timedelta(seconds=10)
+
+
+def _troca_recente(session: Session, linha: RefreshTokenRow, agora: datetime) -> bool:
+    """Saiu por rotação (não por logout) há poucos segundos, e a sessão segue viva."""
+    if not linha.replaced_by or linha.revoked_at is None:
+        return False
+    revogado = linha.revoked_at if linha.revoked_at.tzinfo else linha.revoked_at.replace(tzinfo=UTC)
+    if agora - revogado > GRACA_DE_ROTACAO:
+        return False
+    # Depois de um logout (ou de um reúso detectado) a família não tem token
+    # vivo: aí o token velho não pode ressuscitar a sessão.
+    vivo = session.scalar(
+        select(RefreshTokenRow.id).where(
+            RefreshTokenRow.family == linha.family, RefreshTokenRow.revoked_at.is_(None)
+        ).limit(1)
+    )
+    return vivo is not None
 
 
 def _jti_do(cofre: Cofre, refresh: str) -> str:

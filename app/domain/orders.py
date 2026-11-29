@@ -12,6 +12,7 @@ não deve exigir subir Postgres.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from enum import StrEnum
 
 
@@ -35,13 +36,16 @@ class OrderStatus(StrEnum):
 #:   reserva de estoque pertencia a qual tentativa.
 #: * `DELIVERED` só vem de `SHIPPED`. Entregar o que nunca despachou é erro de
 #:   digitação da operação, e o lugar de barrar isso é aqui.
+#: * Pago, enviado ou entregue podem ir para `CANCELED` pela **desistência**
+#:   (CDC art. 49): o cliente desiste em até 7 dias do recebimento e o valor
+#:   volta. O prazo é conferido em `pode_desistir`, não aqui.
 TRANSICOES: dict[OrderStatus, frozenset[OrderStatus]] = {
     OrderStatus.PENDING: frozenset(
         {OrderStatus.PAID, OrderStatus.CANCELED, OrderStatus.EXPIRED}
     ),
     OrderStatus.PAID: frozenset({OrderStatus.SHIPPED, OrderStatus.CANCELED}),
-    OrderStatus.SHIPPED: frozenset({OrderStatus.DELIVERED}),
-    OrderStatus.DELIVERED: frozenset(),
+    OrderStatus.SHIPPED: frozenset({OrderStatus.DELIVERED, OrderStatus.CANCELED}),
+    OrderStatus.DELIVERED: frozenset({OrderStatus.CANCELED}),
     OrderStatus.CANCELED: frozenset(),
     OrderStatus.EXPIRED: frozenset(),
 }
@@ -51,9 +55,37 @@ TRANSICOES: dict[OrderStatus, frozenset[OrderStatus]] = {
 COM_RESERVA = frozenset({OrderStatus.PENDING})
 
 #: Estados finais: não sai mais dali, e nenhum job precisa olhar de novo.
+#: (`DELIVERED` ainda aceita a desistência, mas nenhum job automático o move.)
 FINAIS = frozenset(
     {OrderStatus.DELIVERED, OrderStatus.CANCELED, OrderStatus.EXPIRED}
 )
+
+#: Estados em que o dinheiro entrou.
+PAGOS = frozenset({OrderStatus.PAID, OrderStatus.SHIPPED, OrderStatus.DELIVERED})
+
+#: Prazo do direito de arrependimento em compra fora do estabelecimento
+#: (Código de Defesa do Consumidor, art. 49), contado do recebimento.
+PRAZO_DE_DESISTENCIA = timedelta(days=7)
+
+
+def desistir_ate(status: OrderStatus, entrega_prevista: datetime | None) -> datetime | None:
+    """Até quando o cliente pode desistir, ou `None` se a desistência não cabe.
+
+    - Pendente: pode cancelar a qualquer momento (ainda não pagou), sem prazo.
+    - Pago, enviado ou entregue: até 7 dias depois da entrega. Enquanto a
+      encomenda não chegou, o prazo nem começou a correr.
+    - Cancelado ou expirado: não há o que desistir.
+    """
+    if status in PAGOS and entrega_prevista is not None:
+        return entrega_prevista + PRAZO_DE_DESISTENCIA
+    return None
+
+
+def pode_desistir(status: OrderStatus, entrega_prevista: datetime | None, agora: datetime) -> bool:
+    if status is OrderStatus.PENDING:
+        return True
+    limite = desistir_ate(status, entrega_prevista)
+    return limite is not None and agora <= limite
 
 
 class InvalidTransitionError(Exception):

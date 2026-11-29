@@ -24,6 +24,20 @@ let timer = null;
 let poll = null;
 let rastreioMontado = false;
 let enviando = false;
+let protocolo = "";
+
+/** Desistência (CDC art. 49): cancelar antes de pagar, ou desistir até 7 dias da entrega. */
+function desistencia() {
+  if (!pedido.pode_desistir) return "";
+  if (pedido.status === "pending") {
+    return `<p style="margin-top:24px"><button class="btn btn-sec" type="button" id="desistir">Cancelar pedido</button>
+      <small class="texto-2" style="display:block;margin-top:8px">Desistiu? Cancele e as peças voltam para a vitrine. Nada é cobrado.</small></p>`;
+  }
+  const ate = pedido.desistir_ate ? dataHora(pedido.desistir_ate) : "";
+  return `<div class="aviso" style="margin-top:24px"><b>Direito de arrependimento.</b> Você pode desistir desta compra${ate ? ` até ${ate}` : ""} (7 dias após a entrega) e receber o valor de volta.
+    <a href="/trocas.html" style="text-decoration:underline">Como funciona</a>.
+    <p style="margin-top:12px"><button class="btn btn-sec" type="button" id="desistir">Desistir da compra</button></p></div>`;
+}
 
 // Um "QR" desenhado a partir do copia-e-cola: tem a cara de um, sem ser
 // escaneável — a loja é de demonstração e não cobra ninguém.
@@ -84,7 +98,8 @@ function pagamento() {
         ${demo ? `<div class="demo"><b>Ambiente de demonstração</b>
           <p class="texto-2" style="font-size:14px;margin:6px 0 16px">Nenhum banco vai pagar este Pix. O botão dispara o mesmo evento que o banco enviaria ao webhook da loja.</p>
           <div style="display:flex;gap:12px;flex-wrap:wrap"><button class="btn" type="button" id="simular">Simular pagamento aprovado</button>
-          <button class="btn btn-sec" type="button" id="expirar">Simular Pix vencido</button></div></div>` : ""}`;
+          <button class="btn btn-sec" type="button" id="expirar">Simular Pix vencido</button></div></div>` : ""}
+        ${desistencia()}`;
       cronometro();
       return;
     }
@@ -100,7 +115,8 @@ function pagamento() {
       <div style="display:flex;justify-content:space-between;align-items:end;gap:16px;flex-wrap:wrap">
         <div><span class="eyebrow" style="margin-bottom:4px">Reserva expira em</span><div class="cronometro" id="crono">--:--</div></div>
         <button class="btn" type="button" id="pagar">${metodo === "pix" ? "Gerar Pix" : "Pagar"} ${reais(pedido.total)}</button>
-      </div>`;
+      </div>
+      ${desistencia()}`;
     cronometro();
     return;
   }
@@ -111,14 +127,16 @@ function pagamento() {
     shipped: ["Pedido a caminho.", "Sua encomenda está em trânsito."],
     delivered: ["Pedido entregue.", "Boas descidas."],
     expired: ["A reserva expirou.", "O prazo de pagamento passou e as peças voltaram para a vitrine."],
-    canceled: ["Pedido cancelado.", "Este pedido foi cancelado."],
+    canceled: ["Pedido cancelado.", pedido.payments.some((p) => p.status === "refunded") ? "Você desistiu da compra e o valor foi estornado (simulado)." : "Este pedido foi cancelado. Nada foi cobrado."],
   };
   const [t, d] = textos[pedido.status] || [STATUS[pedido.status], ""];
   const pago = ["paid", "shipped", "delivered"].includes(pedido.status);
   el.innerHTML = `
     <h2 style="font-size:40px;margin-bottom:12px">${t}</h2><p class="texto-2">${d}</p>
     ${pago ? `<p class="aviso">Este pedido rendeu <b>+${Math.floor(Number(pedido.total) / 10).toLocaleString("pt-BR")} pontos</b> no <a href="/conta/clube.html" style="text-decoration:underline">DROP Clube</a>.</p>` : ""}
-    ${pago ? `<p class="aviso ok">Comprovante ${pedido.receipt_sent_at ? `enviado para <b>${esc(pedido.payer_email)}</b> em ${dataHora(pedido.receipt_sent_at)}` : "sendo enviado"}. ${ultimo ? `Pago com ${ultimo.method === "pix" ? "Pix" : "cartão"}.` : ""}</p>` : '<a class="btn" href="/colecao.html">Voltar às coleções</a>'}`;
+    ${pago ? `<p class="aviso ok">Comprovante ${pedido.receipt_sent_at ? `enviado para <b>${esc(pedido.payer_email)}</b> em ${dataHora(pedido.receipt_sent_at)}` : "sendo enviado"}. ${ultimo ? `Pago com ${ultimo.method === "pix" ? "Pix" : "cartão"}.` : ""}</p>` : '<a class="btn" href="/colecao.html">Voltar às coleções</a>'}
+    ${protocolo ? `<p class="aviso ok" role="status">Desistência registrada. Protocolo <b>${esc(protocolo)}</b>. ${pedido.payments.some((p) => p.status === "refunded") ? "O valor foi estornado." : "Nada foi cobrado."} A confirmação foi enviada por e-mail.</p>` : ""}
+    ${desistencia()}`;
   if (pago && !rastreioMontado) {
     rastreioMontado = true;
     $("rastreio-caixa").classList.remove("oculto");
@@ -163,6 +181,22 @@ $("pagamento").addEventListener("click", async (e) => {
   if (b.id === "copiar") {
     await navigator.clipboard?.writeText($("copia").textContent).catch(() => {});
     toast("Código Pix copiado.");
+    return;
+  }
+  if (b.id === "desistir") {
+    const pendente = pedido.status === "pending";
+    if (!confirm(pendente ? "Cancelar este pedido? As peças voltam para a vitrine." : "Desistir desta compra? O valor pago será estornado.")) return;
+    enviando = true; b.disabled = true;
+    try {
+      const r = await api(`/api/orders/${encodeURIComponent(numero)}/desistir`, { metodo: "POST" });
+      pedido = r.pedido; protocolo = r.protocolo;
+      clearInterval(poll);
+      render();
+      toast(pendente ? "Pedido cancelado." : `Desistência registrada: ${r.protocolo}.`);
+    } catch (err) {
+      toast(err.message, true);
+      b.disabled = false;
+    } finally { enviando = false; }
     return;
   }
   if (!["pagar", "simular", "expirar"].includes(b.id)) return;

@@ -224,7 +224,10 @@ class MovimentoIn(BaseModel):
     """
 
     tipo: str = Field(description="inbound (recebimento) ou adjustment (inventário/perda)")
-    quantidade: int = Field(description="Positiva em recebimento; negativa só em ajuste")
+    #: Limitada: um número gigante estourava o inteiro de 64 bits do banco (erro 500).
+    quantidade: int = Field(
+        ge=-100_000, le=100_000, description="Positiva em recebimento; negativa só em ajuste"
+    )
     motivo: str = Field(default="", max_length=80)
 
 

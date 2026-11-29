@@ -204,6 +204,17 @@ function header() {
   </header>`;
 }
 
+/** Nome, CNPJ, endereço e SAC no rodapé (Decreto 7.962/2013, art. 2º). */
+async function preencherEmpresa() {
+  const cfg = await fetch("/api/config").then((r) => r.json()).catch(() => null);
+  const e = cfg?.empresa;
+  if (!e) return;
+  const linha = document.querySelector("[data-empresa]");
+  if (linha) linha.textContent = `${e.nome} · CNPJ ${e.cnpj} · ${e.endereco}`;
+  const sac = document.querySelector("[data-sac]");
+  if (sac) sac.innerHTML = `<a href="mailto:${esc(e.sac)}">Atendimento: ${esc(e.sac)}</a>`;
+}
+
 function rodape() {
   return `
   <footer class="rodape">
@@ -221,7 +232,12 @@ function rodape() {
           <li><a href="/conta/">Minha conta</a></li><li><a href="/conta/pedidos.html">Meus pedidos</a></li>
           <li><a href="/conta/enderecos.html">Meus endereços</a></li><li><a href="/conta/favoritos.html">Favoritos</a></li>
           <li><a href="/conta/clube.html">DROP Clube</a></li></ul></div>
+        <div><h3>Ajuda</h3><ul>
+          <li><a href="/trocas.html">Trocas e desistência</a></li>
+          <li><a href="/privacidade.html">Privacidade e seus dados</a></li>
+          <li data-sac></li></ul></div>
       </div>
+      <p class="texto-2" data-empresa style="font-size:13px;margin-top:24px"></p>
       <div class="rodape-base">
         <span>© ${new Date().getFullYear()} DROP. Projeto acadêmico — pagamentos simulados.</span>
         <div class="preferencias" aria-label="Preferências de acessibilidade">
@@ -273,6 +289,7 @@ export async function iniciarPagina() {
   const r = document.querySelector("[data-rodape]");
   if (r) {
     r.outerHTML = rodape();
+    preencherEmpresa();
     document.querySelectorAll("[data-pref]").forEach((b) => {
       b.onclick = () => b.setAttribute("aria-pressed", String(b.dataset.pref === "movimento" ? alternarMovimento() : alternarContraste()));
     });

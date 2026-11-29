@@ -8,6 +8,8 @@
     POST   /api/me/favorites          favorita {slug}
     DELETE /api/me/favorites/{slug}   desfavorita
     GET    /api/me/clube              DROP Clube: pontos, nível e conquistas
+    GET    /api/me/dados              baixa todos os meus dados (LGPD)
+    DELETE /api/me/conta              exclui a conta, com a senha (LGPD)
 
 O blueprint inteiro exige login (`before_request`), e **toda**
 consulta filtra por `user_id == usuario.id`. O id que vem da URL nunca é
@@ -18,17 +20,23 @@ confirmar que aquele id existe.
 
 from __future__ import annotations
 
+import json as jsonlib
+import secrets
+from datetime import UTC, datetime
+
 from flask import Blueprint, Response
-from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from app.api.deps import usuario_atual
+from app.api.deps import get_hasher, usuario_atual
 from app.api.http import ErroHttp, corpo, json, sem_conteudo
 from app.api.schemas import (
     ClubeOut,
     ConquistaOut,
     EnderecoSalvoIn,
     EnderecoSalvoOut,
+    ExclusaoDeContaIn,
     FavoritoIn,
     LancamentoOut,
     NivelOut,
@@ -39,7 +47,10 @@ from app.domain.fidelidade import NIVEIS, Nivel
 from app.domain.money import Money
 from app.infra.brasilapi import CepError, normalizar
 from app.infra.db import db
-from app.infra.models import AddressRow, FavoriteRow, Product, User
+from app.domain.identity import Role
+from app.domain.orders import OrderStatus
+from app.infra.models import AddressRow, FavoriteRow, Order, Product, RefreshTokenRow, User
+from app.services import checkout as servico_checkout
 from app.services.fidelidade import placar_da_conta
 
 bp = Blueprint("me", __name__, url_prefix="/api/me")
@@ -216,7 +227,11 @@ def favoritar() -> Response:
     )
     if ja is None:  # idempotente: favoritar duas vezes não é erro
         session.add(FavoriteRow(user_id=usuario.id, product_id=produto_id))
-        session.commit()
+        try:
+            session.commit()
+        except IntegrityError:
+            # Dois toques rápidos no coração: o outro request gravou primeiro.
+            session.rollback()
     return sem_conteudo()
 
 
@@ -268,3 +283,137 @@ def meu_clube() -> Response:
             for lanc in extrato
         ],
     ))
+
+
+# -------------------------------------------------------------- LGPD (art. 18)
+
+
+def _data(valor: datetime | None) -> str | None:
+    return valor.isoformat() if valor else None
+
+
+@bp.get("/dados")
+def exportar_dados() -> Response:
+    """Tudo o que a loja guarda sobre a pessoa, num arquivo (LGPD art. 18, II e V).
+
+    Acesso e portabilidade: JSON legível, baixado direto da conta, sem precisar
+    escrever para ninguém.
+    """
+    usuario, session = usuario_atual(), db.session
+    enderecos = session.scalars(select(AddressRow).where(AddressRow.user_id == usuario.id)).all()
+    favoritos = session.execute(
+        select(Product.slug, Product.name, FavoriteRow.created_at)
+        .join(Product, Product.id == FavoriteRow.product_id)
+        .where(FavoriteRow.user_id == usuario.id)
+    ).all()
+    pedidos = session.scalars(
+        select(Order).where(Order.user_id == usuario.id).order_by(Order.created_at)
+    ).all()
+    placar, _ = placar_da_conta(session, usuario.id)
+    dados = {
+        "gerado_em": datetime.now(UTC).isoformat(),
+        "conta": {
+            "nome": usuario.name,
+            "email": usuario.email,
+            "papel": usuario.role.value,
+            "criada_em": _data(usuario.created_at),
+            "ultimo_login": _data(usuario.last_login_at),
+        },
+        "enderecos": [_saida(e).model_dump(mode="json") for e in enderecos],
+        "favoritos": [
+            {"slug": slug, "produto": nome, "desde": _data(desde)}
+            for slug, nome, desde in favoritos
+        ],
+        "pedidos": [
+            {
+                "numero": p.number,
+                "status": p.status.value,
+                "feito_em": _data(p.created_at),
+                "pagador": p.payer_name,
+                "email_do_comprovante": p.payer_email,
+                "entrega": ", ".join(
+                    x
+                    for x in (
+                        p.street,
+                        p.street_number,
+                        p.complement,
+                        p.district,
+                        p.city,
+                        p.state,
+                        p.zip_code,
+                    )
+                    if x
+                ),
+                "total": str(Money(p.total_cents).as_decimal),
+                "itens": [
+                    {
+                        "sku": i.sku,
+                        "produto": i.name,
+                        "medida": i.size,
+                        "cor": i.color,
+                        "quantidade": i.quantity,
+                        "preco_unitario": str(Money(i.unit_price_cents).as_decimal),
+                    }
+                    for i in p.items
+                ],
+                "pagamentos": [
+                    {"forma": c.method.value, "status": c.status.value, "em": _data(c.created_at)}
+                    for c in p.payments
+                ],
+            }
+            for p in pedidos
+        ],
+        "drop_clube": {"pontos": placar.pontos, "nivel": placar.nivel.nome},
+    }
+    resposta = Response(
+        jsonlib.dumps(dados, ensure_ascii=False, indent=2),
+        content_type="application/json; charset=utf-8",
+    )
+    resposta.headers["Content-Disposition"] = 'attachment; filename="meus-dados-drop.json"'
+    resposta.headers["Cache-Control"] = "no-store"
+    return resposta
+
+
+@bp.delete("/conta")
+def excluir_conta() -> Response:
+    """Exclui a conta (LGPD art. 18, VI), pedindo a senha de novo.
+
+    - pedidos aguardando pagamento são cancelados e o estoque volta;
+    - endereços e favoritos são apagados; todas as sessões caem;
+    - nome, e-mail e senha da conta são substituídos (anonimização): o e-mail
+      fica livre para um cadastro novo;
+    - **pedidos pagos ficam**, com os dados de entrega e cobrança, porque a
+      loja é obrigada a guardá-los (obrigação legal e fiscal, LGPD art. 16, I).
+    """
+    usuario, session = usuario_atual(), db.session
+    dados = corpo(ExclusaoDeContaIn)
+    if usuario.role is Role.ADMIN:
+        raise ErroHttp(403, "a conta de administração não é excluída por aqui")
+    if not get_hasher().verificar(dados.senha, usuario.password_hash):
+        raise ErroHttp(401, "senha incorreta")
+
+    pendentes = session.scalars(
+        select(Order).where(Order.user_id == usuario.id, Order.status == OrderStatus.PENDING)
+    ).all()
+    for pedido in pendentes:
+        servico_checkout.desistir(session, pedido)
+
+    usuario_id = usuario.id
+    session.execute(delete(AddressRow).where(AddressRow.user_id == usuario_id))
+    session.execute(delete(FavoriteRow).where(FavoriteRow.user_id == usuario_id))
+    session.execute(
+        update(RefreshTokenRow)
+        .where(RefreshTokenRow.user_id == usuario_id, RefreshTokenRow.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(UTC))
+    )
+    conta = session.get(User, usuario_id, populate_existing=True)
+    assert conta is not None
+    conta.email = f"excluida-{usuario_id}-{secrets.token_hex(4)}@conta-excluida.invalid"
+    conta.name = "Conta excluída"
+    conta.password_hash = get_hasher().hash(secrets.token_urlsafe(32))
+    conta.active = False
+    session.commit()
+
+    resposta = sem_conteudo()
+    resposta.delete_cookie("drop_refresh", path="/api/auth", httponly=True, samesite="Strict")
+    return resposta

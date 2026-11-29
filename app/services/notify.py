@@ -20,13 +20,14 @@ carimbo já está lá e o segundo envio não sai.
 from __future__ import annotations
 
 import logging
+from html import escape
 from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.domain.address import Endereco, EnderecoInvalidoError
-from app.domain.mail import EmailError, EmailSender
+from app.domain.mail import EmailError, EmailSender, Mensagem
 from app.domain.money import Money
 from app.domain.payments import PaymentMethod, PaymentStatus
 from app.infra.models import Order
@@ -97,6 +98,41 @@ def montar_comprovante(pedido: Order, settings: Settings) -> Comprovante | None:
         ),
         codigo_de_rastreio=pedido.shipment.code if pedido.shipment else "—",
     )
+
+
+def enviar_confirmacao_de_desistencia(
+    pedido: Order, protocolo: str, sender: EmailSender, settings: Settings
+) -> bool:
+    """Confirmação imediata da desistência (Decreto 7.962/2013, art. 5º, §4º).
+
+    Não levanta: a desistência já foi gravada; um e-mail que falha vira log.
+    """
+    estornado = any(p.status is PaymentStatus.REFUNDED for p in pedido.payments)
+    acao = (
+        "O valor pago foi estornado para a forma de pagamento usada na compra."
+        if estornado
+        else "O pedido foi cancelado antes do pagamento; nada foi cobrado."
+    )
+    linhas = [
+        f"Recebemos a sua desistência do pedido {pedido.number}.",
+        f"Protocolo: {protocolo}",
+        acao,
+        "Se a peça já estiver com você, responda este e-mail para combinarmos a coleta.",
+        f"— {settings.company_name}",
+    ]
+    try:
+        sender.enviar(
+            Mensagem(
+                para=pedido.payer_email,
+                assunto=f"Desistência registrada — pedido {pedido.number} ({protocolo})",
+                html="".join(f"<p>{escape(linha)}</p>" for linha in linhas),
+                texto="\n".join(linhas),
+            )
+        )
+    except Exception:
+        log.exception("confirmação de desistência do pedido %s não saiu", pedido.number)
+        return False
+    return True
 
 
 def enviar_comprovante(

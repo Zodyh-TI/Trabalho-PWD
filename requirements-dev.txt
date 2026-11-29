@@ -7,3 +7,4 @@ mypy==2.3.1
 ruff==0.16.7
 pillow==13.0.0          # scripts/otimizar_imagens.py
 imageio-ffmpeg==0.8.1   # compressão do vídeo do hero (uso eventual)
+playwright==1.65.2      # tests/simulacao/navegador.py (python -m playwright install chromium)

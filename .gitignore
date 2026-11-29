@@ -24,3 +24,7 @@ logs/
 # Fotos brutas (geradas por IA) antes de otimizar — scripts/otimizar_imagens.py.
 brutos/
 drop-deploy.zip
+
+# Simulação de carga e ataques (tests/simulacao/): banco, e-mails e resultados locais.
+tests/simulacao/resultados/
+tests/simulacao/outbox-sim/

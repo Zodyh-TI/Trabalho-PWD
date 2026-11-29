@@ -191,7 +191,10 @@ def entrar() -> Response:
         freio.registrar_falha(chaves, agora)
         raise ErroHttp(401, str(erro), {"WWW-Authenticate": "Bearer"}) from erro
 
-    freio.limpar(chaves)
+    # Só a chave da conta: limpar também a do IP deixava quem tem uma conta
+    # própria intercalar logins certos e testar uma senha em mil contas alheias
+    # sem nunca chegar ao limite por IP.
+    freio.limpar([f"login:{email}"])
     return _sessao(par)
 
 

@@ -48,6 +48,12 @@ class Settings(BaseSettings):
     company_name: str = "DROP"
     company_tagline: str = "Esportes radicais e de luxo"
 
+    #: Dados que o Decreto 7.962/2013 (art. 2º) manda mostrar em loja on-line.
+    #: A DROP é um projeto acadêmico: os padrões são fictícios e dizem isso.
+    company_cnpj: str = "00.000.000/0001-00 (fictício)"
+    company_endereco: str = "Av. Paulista, 1000, São Paulo/SP (endereço fictício)"
+    company_sac: str = "sac@drop.example"
+
     # ---------------------------------------------------------- identidade
     #: Chave de assinatura dos tokens. **Vazia só sobrevive em debug**, e
     #: mesmo lá com aviso no log: com segredo previsível qualquer pessoa

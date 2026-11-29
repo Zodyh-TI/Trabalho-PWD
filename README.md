@@ -97,7 +97,12 @@ flake8 .        # zero avisos (config em .flake8)
 
 `tests/test_isolamento.py` prova que o usuário A recebe **404** ao ler, editar ou apagar
 o endereço e o pedido do usuário B, e **401** sem login. `tests/test_cep.py` testa o
-adaptador da BrasilAPI com a rede simulada.
+adaptador da BrasilAPI com a rede simulada. `tests/test_robustez.py` cobre o que a
+simulação com muitos usuários encontrou: última peça disputada, duplo clique, várias
+abas, cabeçalhos de segurança e exportação CSV.
+
+**Simulação de carga e ataques** (navegadores reais, concorrência, segurança): ver
+`tests/simulacao/README.md`. Roda só contra um servidor local com banco próprio.
 
 ## Estrutura de pastas
 

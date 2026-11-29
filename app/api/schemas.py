@@ -254,6 +254,14 @@ class OrderOut(BaseModel):
     reserved_until: datetime | None = None
     items: list[OrderItemOut]
     payments: list[PaymentOut]
+    #: Desistência (CDC art. 49): se o botão aparece e até quando vale.
+    pode_desistir: bool = False
+    desistir_ate: datetime | None = None
+
+
+class DesistenciaOut(BaseModel):
+    protocolo: str
+    pedido: OrderOut
 
 
 class WebhookIn(BaseModel):
@@ -456,6 +464,12 @@ class EnderecoSalvoOut(EnderecoSalvoIn):
 
 
 # --------------------------------------------------------------- favoritos
+
+
+class ExclusaoDeContaIn(BaseModel):
+    """Excluir a conta pede a senha de novo: um token roubado não basta."""
+
+    senha: str = Field(min_length=1, max_length=SENHA_MAXIMA)
 
 
 class FavoritoIn(BaseModel):

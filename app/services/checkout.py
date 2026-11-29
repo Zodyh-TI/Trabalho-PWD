@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from secrets import token_hex
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import selectinload
@@ -25,7 +25,9 @@ from sqlalchemy.orm import selectinload
 from app.domain.address import Endereco
 from app.domain.orders import (
     COM_RESERVA,
+    PAGOS,
     OrderStatus,
+    pode_desistir,
     transicionar,
 )
 from app.domain.payments import (
@@ -37,7 +39,8 @@ from app.domain.payments import (
     PaymentStatus,
 )
 from app.domain.stock import InsufficientStockError, StockEntryKind, compute_balance
-from app.domain.tracking import CepForaDeCoberturaError, destino_por_cep
+from app.domain.tracking import DURACAO_TOTAL, CepForaDeCoberturaError, destino_por_cep
+from app.infra.db import travar
 from app.infra.models import (
     Order,
     OrderItem,
@@ -51,6 +54,26 @@ from app.infra.models import (
 
 class CheckoutError(Exception):
     """Pedido que não pode ser criado como veio."""
+
+
+class LimiteDePedidosError(CheckoutError):
+    """Conta com pedidos demais aguardando pagamento."""
+
+
+class TentativasDeCartaoError(CheckoutError):
+    """Cartões recusados demais: cara de teste de cartão roubado (carding)."""
+
+
+#: Pedidos aguardando pagamento por conta. Cada um segura estoque por 15 min;
+#: sem teto, uma conta prendia a vitrine inteira sem pagar (OWASP OAT-021).
+MAX_PEDIDOS_PENDENTES = 3
+
+#: Cartões recusados aceitos num mesmo pedido, e por conta em uma hora. Testar
+#: uma lista de cartões roubados é exatamente uma sequência de recusas
+#: (OWASP OAT-001 "Carding"). Quem erra o cartão de verdade erra uma ou duas
+#: vezes e passa para o Pix.
+MAX_RECUSAS_POR_PEDIDO = 3
+MAX_RECUSAS_POR_CONTA_HORA = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +170,22 @@ def criar_pedido(
     """
     if not dados.itens:
         raise CheckoutError("carrinho vazio")
+    if any(i.quantidade <= 0 for i in dados.itens):
+        raise CheckoutError("quantidade inválida")
+
+    # O mesmo SKU em duas linhas vira uma linha só. Conferidas separadas, cada
+    # linha via o saldo inteiro e o pedido reservava além do estoque.
+    quantidades: dict[str, int] = {}
+    for item in dados.itens:
+        quantidades[item.sku] = quantidades.get(item.sku, 0) + item.quantidade
+    itens = [ItemPedido(sku, q) for sku, q in quantidades.items()]
+
+    cep = normalizar_cep(dados.cep)
+
+    # Trava as variantes ANTES de olhar idempotência e saldo: quem chega junto
+    # espera aqui e, ao passar, já vê a reserva e o pedido de quem chegou antes.
+    skus = list(quantidades)
+    travar(session, Variant, session.scalars(select(Variant.id).where(Variant.sku.in_(skus))).all())
 
     existente = _por_chave(session, idempotency_key)
     if existente is not None:
@@ -154,25 +193,40 @@ def criar_pedido(
         # chave de outra pessoa receberia o pedido dela de volta — um IDOR
         # pela porta da idempotência.
         if existente.user_id != usuario_id:
+            session.rollback()
             raise CheckoutError("Idempotency-Key já usada; gere uma nova")
+        session.commit()  # solta a trava
         return existente, False
 
-    cep = normalizar_cep(dados.cep)
+    if usuario_id is not None:
+        pendentes = session.scalar(
+            select(func.count(Order.id)).where(
+                Order.user_id == usuario_id,
+                Order.status == OrderStatus.PENDING,
+                Order.reserved_until > datetime.now(UTC),
+            )
+        )
+        if (pendentes or 0) >= MAX_PEDIDOS_PENDENTES:
+            session.rollback()
+            raise LimiteDePedidosError(
+                f"Você já tem {pendentes} pedidos aguardando pagamento. "
+                "Pague ou cancele um deles antes de abrir outro."
+            )
 
     # `with_for_update` é o lock pessimista no SKU. No Postgres vira
     # `SELECT ... FOR UPDATE` e é o que impede dois checkouts de reservarem a
     # mesma última peça. No SQLite o dialeto ignora a cláusula, e a garantia
     # que sobra é o lock de escrita da transação — mais grosso, mesmo efeito
     # para uma peça só. O código já está escrito para o banco de produção.
-    skus = [i.sku for i in dados.itens]
     resultado = session.execute(
         # `selectinload` do produto: `Variant.price` cai no preço-base do
         # produto quando a variante não tem preço próprio, e `OrderItem.name`
         # copia o nome dele. Carregar junto evita uma consulta por item.
         select(Variant)
         .where(Variant.sku.in_(skus))
-        .options(selectinload(Variant.product))
+        .options(selectinload(Variant.product), selectinload(Variant.stock_entries))
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     variantes = {v.sku: v for v in resultado.scalars().unique().all()}
 
@@ -198,10 +252,7 @@ def criar_pedido(
     )
 
     subtotal = 0
-    for item in dados.itens:
-        if item.quantidade <= 0:
-            raise CheckoutError(f"quantidade inválida para {item.sku}")
-
+    for item in itens:
         variante = variantes[item.sku]
         if not variante.active:
             raise CheckoutError(f"{item.sku} não está mais à venda")
@@ -228,23 +279,21 @@ def criar_pedido(
         )
 
     pedido.subtotal_cents = subtotal
-    pedido.shipping_cents = calcular_frete(cep, subtotal, len(dados.itens))
+    pedido.shipping_cents = calcular_frete(cep, subtotal, len(itens))
     pedido.total_cents = pedido.subtotal_cents + pedido.shipping_cents
 
-    session.add(pedido)
-    session.flush()
-
-    for item in dados.itens:
-        session.add(
-            StockEntryRow(
-                variant_id=variantes[item.sku].id,
-                kind=StockEntryKind.RESERVE,
-                quantity=item.quantidade,
-                reference=pedido.number,
-            )
-        )
-
     try:
+        session.add(pedido)
+        session.flush()
+        for item in itens:
+            session.add(
+                StockEntryRow(
+                    variant_id=variantes[item.sku].id,
+                    kind=StockEntryKind.RESERVE,
+                    quantity=item.quantidade,
+                    reference=pedido.number,
+                )
+            )
         session.commit()
     except IntegrityError:
         # Corrida na mesma chave: o outro request ganhou o UNIQUE. Devolve o
@@ -288,8 +337,15 @@ def abrir_cobranca(
     cartão já volta aprovado, a baixa de estoque acontece aqui mesmo — não
     faz sentido esperar um evento que a loja já conhece.
     """
+    # Trava o pedido e relê o status: oito abas pagando ao mesmo tempo viam
+    # todas "pendente" e o cartão era cobrado oito vezes.
+    travar(session, Order, [pedido.id])
+    session.refresh(pedido)
     if pedido.status is not OrderStatus.PENDING:
+        session.rollback()
         raise CheckoutError(f"pedido {pedido.number} não está aguardando pagamento")
+    if metodo is PaymentMethod.CARD:
+        _conferir_recusas(session, pedido)
 
     intent = PaymentIntent(
         order_number=pedido.number,
@@ -321,6 +377,34 @@ def abrir_cobranca(
     session.commit()
     session.refresh(cobranca)
     return cobranca
+
+
+def _conferir_recusas(session: Session, pedido: Order) -> None:
+    recusadas = PaymentRow.status == PaymentStatus.DECLINED
+    no_pedido = session.scalar(
+        select(func.count(PaymentRow.id)).where(PaymentRow.order_id == pedido.id, recusadas)
+    )
+    if (no_pedido or 0) >= MAX_RECUSAS_POR_PEDIDO:
+        session.rollback()
+        raise TentativasDeCartaoError(
+            "Cartões recusados demais neste pedido. Pague com Pix ou fale com o atendimento."
+        )
+    if pedido.user_id is None:
+        return
+    na_conta = session.scalar(
+        select(func.count(PaymentRow.id))
+        .join(Order, Order.id == PaymentRow.order_id)
+        .where(
+            Order.user_id == pedido.user_id,
+            recusadas,
+            PaymentRow.created_at > datetime.now(UTC) - timedelta(hours=1),
+        )
+    )
+    if (na_conta or 0) >= MAX_RECUSAS_POR_CONTA_HORA:
+        session.rollback()
+        raise TentativasDeCartaoError(
+            "Cartões recusados demais na última hora. Tente de novo mais tarde ou pague com Pix."
+        )
 
 
 def _aprovar(session: Session, pedido: Order) -> None:
@@ -460,11 +544,16 @@ def aplicar_evento(
         session.commit()
         return ResultadoDoEvento(False, None, "cobrança desconhecida")
 
-    cobranca.status = evento.status
-    if evento.message:
-        cobranca.message = evento.message
-
-    pedido = session.get(Order, cobranca.order_id)
+    # O pedido pode estar na sessão desde antes (a rota já o carregou para
+    # conferir o dono): trava e relê, senão aprovação e expiração simultâneas
+    # viam as duas "pendente" e o estoque recebia baixa E devolução.
+    travar(session, Order, [cobranca.order_id])
+    pedido = session.get(Order, cobranca.order_id, populate_existing=True)
+    if pedido is not None:
+        session.refresh(cobranca)
+        cobranca.status = evento.status
+        if evento.message:
+            cobranca.message = evento.message
     if pedido is None:
         session.commit()
         return ResultadoDoEvento(False, None, "pedido desconhecido")
@@ -501,19 +590,76 @@ def expirar_vencidos(session: Session, agora: datetime | None = None) -> int:
     ver a peça voltar para a vitrine sem esperar um agendador.
     """
     limite = agora or datetime.now(UTC)
+    filtro = (
+        Order.status == OrderStatus.PENDING,
+        Order.reserved_until.is_not(None),
+        Order.reserved_until < limite,
+    )
+    candidatos = session.scalars(select(Order.id).where(*filtro)).all()
+    if not candidatos:
+        return 0
+    # Várias abas abrindo o mesmo pedido vencido: trava e relê, senão cada uma
+    # devolvia a reserva de novo e o estoque ficava com reserva negativa.
+    travar(session, Order, candidatos)
     resultado = session.execute(
-        select(Order).where(
-            Order.status == OrderStatus.PENDING,
-            Order.reserved_until.is_not(None),
-            Order.reserved_until < limite,
-        )
+        select(Order)
+        .where(Order.id.in_(candidatos), *filtro)
+        .execution_options(populate_existing=True)
     )
     vencidos = list(resultado.scalars().unique().all())
     for pedido in vencidos:
         _liberar(session, pedido, OrderStatus.EXPIRED)
-    if vencidos:
-        session.commit()
+    session.commit()  # grava as devoluções, ou só solta a trava
     return len(vencidos)
+
+
+# --------------------------------------------------------------- desistência
+
+
+def entrega_prevista(pedido: Order) -> datetime | None:
+    """Quando a encomenda chega: início da remessa + duração do trajeto simulado."""
+    if pedido.shipment is None:
+        return None
+    return pedido.shipment.started_at + timedelta(seconds=DURACAO_TOTAL)
+
+
+def desistir(session: Session, pedido: Order, agora: datetime | None = None) -> str:
+    """Desistência da compra (CDC art. 49). Devolve o protocolo.
+
+    - Pendente: cancela e devolve a reserva de estoque na hora.
+    - Pago/enviado/entregue, até 7 dias depois da entrega: cancela e estorna a
+      cobrança aprovada (o gateway simulado marca como estornada). O estoque
+      **não** volta sozinho: a peça ainda está com o cliente ou a caminho; a
+      operação lança a entrada no painel quando ela chegar de volta.
+
+    Os pontos do DROP Clube saem sozinhos: são calculados só de pedidos pagos.
+    """
+    agora = agora or datetime.now(UTC)
+    travar(session, Order, [pedido.id])
+    session.refresh(pedido)
+    if not pode_desistir(pedido.status, entrega_prevista(pedido), agora):
+        session.rollback()
+        if pedido.status in PAGOS:
+            raise CheckoutError(
+                "O prazo de 7 dias para desistir desta compra já passou. "
+                "Para defeito ou garantia, fale com o atendimento."
+            )
+        raise CheckoutError(f"Este pedido está {pedido.status.value} e não admite desistência.")
+
+    if pedido.status is OrderStatus.PENDING:
+        _liberar(session, pedido, OrderStatus.CANCELED)
+        for cobranca in pedido.payments:
+            if cobranca.status is PaymentStatus.PENDING:
+                cobranca.status = PaymentStatus.EXPIRED
+                cobranca.message = "Pedido cancelado pelo cliente"
+    else:
+        pedido.status = transicionar(pedido.status, OrderStatus.CANCELED)
+        for cobranca in pedido.payments:
+            if cobranca.status is PaymentStatus.APPROVED:
+                cobranca.status = PaymentStatus.REFUNDED
+                cobranca.message = "Estornado: desistência da compra (CDC art. 49)"
+    session.commit()
+    return f"DES-{pedido.number.removeprefix('DRP-')}-{agora:%d%m%H%M}"
 
 
 def prazo_da_reserva() -> timedelta:

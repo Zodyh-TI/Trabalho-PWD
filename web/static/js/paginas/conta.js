@@ -1,5 +1,6 @@
-import { api } from "/static/js/api.js";
+import { api, sessao } from "/static/js/api.js";
 import { montarConta } from "/static/js/conta.js";
+import { toast } from "/static/js/ui.js";
 import { dataCurta, esc, pill, reais } from "/static/js/util.js";
 
 const { usuario, alvo } = await montarConta();
@@ -27,4 +28,52 @@ alvo.innerHTML = `
   ${ultimo ? `<hr class="fio" style="margin-block:48px 32px"><span class="eyebrow">Pedido mais recente</span>
     <p style="display:flex;gap:16px;align-items:center;flex-wrap:wrap"><a href="/pedido.html?n=${encodeURIComponent(ultimo.number)}" style="font:500 26px/1.2 var(--serifa)">${esc(ultimo.number)}</a>
     ${pill(ultimo.status)} <span class="preco">${reais(ultimo.total)}</span> <span class="texto-2">${dataCurta(ultimo.created_at)}</span></p>
-    <a class="link-cta" href="/pedido.html?n=${encodeURIComponent(ultimo.number)}">Acompanhar</a>` : ""}`;
+    <a class="link-cta" href="/pedido.html?n=${encodeURIComponent(ultimo.number)}">Acompanhar</a>` : ""}
+  <hr class="fio" style="margin-block:48px 32px">
+  <section aria-labelledby="titulo-dados">
+    <span class="eyebrow">Privacidade</span><h2 id="titulo-dados" style="font-size:32px">Seus dados</h2>
+    <p class="texto-2" style="max-width:60ch">Baixe tudo o que a DROP guarda sobre você ou exclua a sua conta (LGPD, art. 18). <a href="/privacidade.html" style="text-decoration:underline">Como tratamos os seus dados</a>.</p>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:16px">
+      <button class="btn btn-sec" type="button" id="baixar-dados">Baixar meus dados</button>
+      <button class="btn btn-sec" type="button" id="abrir-exclusao">Excluir minha conta</button>
+    </div>
+    <form id="form-exclusao" class="oculto" style="margin-top:24px;max-width:420px" novalidate>
+      <p class="aviso erro">A exclusão apaga endereços e favoritos, cancela pedidos aguardando pagamento e encerra todas as sessões. Pedidos pagos continuam guardados por obrigação fiscal. Não dá para desfazer.</p>
+      <div class="campo"><label for="senha-exclusao">Confirme com a sua senha</label><input id="senha-exclusao" type="password" autocomplete="current-password" required></div>
+      <button class="btn" type="submit" id="confirmar-exclusao">Excluir minha conta definitivamente</button>
+    </form>
+  </section>`;
+
+document.getElementById("baixar-dados").addEventListener("click", async (e) => {
+  e.target.disabled = true;
+  try {
+    const dados = await api("/api/me/dados");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(dados, null, 2)], { type: "application/json" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: "meus-dados-drop.json" });
+    a.click();
+    URL.revokeObjectURL(url);
+    toast("Arquivo com os seus dados baixado.");
+  } catch (erro) { toast(erro.message, true); } finally { e.target.disabled = false; }
+});
+
+document.getElementById("abrir-exclusao").addEventListener("click", () => {
+  const f = document.getElementById("form-exclusao");
+  f.classList.toggle("oculto");
+  if (!f.classList.contains("oculto")) document.getElementById("senha-exclusao").focus();
+});
+
+document.getElementById("form-exclusao").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const senha = document.getElementById("senha-exclusao").value;
+  if (!senha) { toast("Digite a sua senha para confirmar.", true); return; }
+  const botao = document.getElementById("confirmar-exclusao");
+  botao.disabled = true;
+  try {
+    await api("/api/me/conta", { metodo: "DELETE", corpo: { senha }, redirecionar: false });
+    await sessao.sair();
+    location.href = "/?conta=excluida";
+  } catch (erro) {
+    toast(erro.status === 401 ? "Senha incorreta." : erro.message, true);
+    botao.disabled = false;
+  }
+});

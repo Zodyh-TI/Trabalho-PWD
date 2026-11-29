@@ -236,8 +236,28 @@ def carregar_catalogo(session: Session, agora: datetime) -> list[Variant]:
     return novas
 
 
+#: A senha de exemplo do admin, publicada no README e no .env.example.
+SENHA_ADMIN_DE_EXEMPLO = "drop-admin-2026"
+
+
+def conferir_senha_do_admin(senha: str, debug: bool) -> None:
+    """Fora do desenvolvimento, recusa a senha de exemplo (ou curta) para o admin.
+
+    A senha de exemplo está no repositório: um servidor publicado com ela tem
+    o painel aberto para qualquer pessoa que leia o README.
+    """
+    if debug:
+        return
+    if senha == SENHA_ADMIN_DE_EXEMPLO or len(senha) < 10:
+        raise SystemExit(
+            "ADMIN_SENHA é a senha de exemplo (ou tem menos de 10 caracteres) com DEBUG=false. "
+            "Defina uma senha forte no .env antes de rodar o seed em produção."
+        )
+
+
 def carregar_contas(session: Session, agora: datetime) -> dict[str, User]:
     settings = get_settings()
+    conferir_senha_do_admin(settings.admin_senha, settings.debug)
     hasher = construir_hasher()
     contas = [
         (settings.admin_email.lower(), "Administração DROP", settings.admin_senha, Role.ADMIN),

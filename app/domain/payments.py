@@ -48,7 +48,9 @@ TOKENS_DE_TESTE: dict[str, tuple[PaymentStatus, str]] = {
 
 #: Quanto tempo um Pix fica de pé. O mesmo prazo vale para a reserva de
 #: estoque do pedido: cobrança viva com peça liberada venderia duas vezes.
-VALIDADE_PIX = timedelta(minutes=30)
+#: 15 minutos, como a tela promete: reserva longa deixa uma conta segurar o
+#: estoque sem pagar (OWASP OAT-021, "Denial of Inventory").
+VALIDADE_PIX = timedelta(minutes=15)
 
 
 class PaymentError(Exception):

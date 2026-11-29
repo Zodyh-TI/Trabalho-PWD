@@ -26,7 +26,7 @@ from app.api.deps import get_cofre
 from app.api.http import ErroDeValidacao, ErroHttp, resposta_de_erro
 from app.api.routers import admin, auth, catalog, cep, checkout, me, modalities, painel
 from app.config import get_settings
-from app.infra.db import db
+from app.infra.db import db, opcoes_do_engine
 
 log = logging.getLogger(__name__)
 
@@ -151,10 +151,83 @@ def _registrar_cors(app: Flask, origens: list[str]) -> None:
         return resposta
 
 
+#: Teto do corpo de uma requisição. O maior corpo legítimo (checkout com 40
+#: linhas) tem poucos KB; sem teto, um POST de centenas de MB era lido inteiro
+#: para a memória antes de qualquer validação.
+TAMANHO_MAXIMO_REQUISICAO = 1024 * 1024
+
+#: Chart.js do painel: só este pacote, nesta versão, do CDN.
+CHART_JS = "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/"
+
+
+def _hashes_de_scripts_inline() -> list[str]:
+    """`sha256-...` de cada `<script>` inline do site, calculado na subida.
+
+    A CSP só deixa rodar script inline cujo hash ela conhece. Calcular aqui, e
+    não copiar o hash para o código, impede que mexer no script das
+    preferências de acessibilidade quebre o site em silêncio.
+    """
+    import base64
+    import hashlib
+    import re
+
+    hashes: set[str] = set()
+    for pagina in WEB.rglob("*.html"):
+        html = pagina.read_text(encoding="utf-8")
+        for corpo in re.findall(r"<script>(.*?)</script>", html, re.S):
+            digest = base64.b64encode(hashlib.sha256(corpo.encode()).digest()).decode()
+            hashes.add(f"'sha256-{digest}'")
+    return sorted(hashes)
+
+
+def _politica_de_conteudo() -> str:
+    return "; ".join(
+        [
+            "default-src 'self'",
+            f"script-src 'self' {' '.join(_hashes_de_scripts_inline())} {CHART_JS}",
+            # Estilos inline (atributos style e as animações) não executam código.
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+            "font-src 'self' https://fonts.gstatic.com",
+            "img-src 'self' data: blob:",
+            "media-src 'self'",
+            "connect-src 'self'",
+            "object-src 'none'",
+            "base-uri 'self'",
+            "form-action 'self'",
+            "frame-ancestors 'none'",
+        ]
+    )
+
+
+def _registrar_cabecalhos(app: Flask, https: bool) -> None:
+    """Cabeçalhos de segurança em toda resposta (site e API)."""
+    csp = _politica_de_conteudo()
+    fixos = {
+        "Content-Security-Policy": csp,
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+        "Cross-Origin-Opener-Policy": "same-origin",
+    }
+    if https:
+        fixos["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+
+    @app.after_request
+    def _seguranca(resposta: Response) -> Response:
+        for nome, valor in fixos.items():
+            resposta.headers.setdefault(nome, valor)
+        # Não anuncia "Werkzeug/x.y Python/x.y" para quem procura versão vulnerável.
+        resposta.headers["Server"] = "DROP"
+        return resposta
+
+
 def create_app(*, conferir_schema: bool = True) -> Flask:
     settings = get_settings()
     app = Flask(__name__, static_folder=None)
     app.config["SQLALCHEMY_DATABASE_URI"] = settings.database_url
+    app.config["SQLALCHEMY_ENGINE_OPTIONS"] = opcoes_do_engine(settings.database_url)
+    app.config["MAX_CONTENT_LENGTH"] = TAMANHO_MAXIMO_REQUISICAO
     app.config["JSON_SORT_KEYS"] = False
     app.json.sort_keys = False  # type: ignore[attr-defined]
 
@@ -168,11 +241,21 @@ def create_app(*, conferir_schema: bool = True) -> Flask:
         return {"status": "ok"}
 
     @app.get("/api/config")
-    def config_publica() -> dict[str, bool]:
+    def config_publica() -> dict[str, object]:
         """O que o front precisa saber do servidor. Nada secreto aqui."""
-        return {"demo_pagamentos": settings.demo_pagamentos}
+        return {
+            "demo_pagamentos": settings.demo_pagamentos,
+            # Identificação da loja exigida no rodapé (Decreto 7.962/2013, art. 2º).
+            "empresa": {
+                "nome": settings.company_name,
+                "cnpj": settings.company_cnpj,
+                "endereco": settings.company_endereco,
+                "sac": settings.company_sac,
+            },
+        }
 
     _registrar_erros(app)
+    _registrar_cabecalhos(app, https=settings.cookie_secure)
     _registrar_cors(app, settings.origens_permitidas)
     _registrar_site(app)  # por último: é o pega-tudo
 
